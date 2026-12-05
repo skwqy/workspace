@@ -106,6 +106,10 @@ curl -s -X POST 'http://127.0.0.1:8080/api/quote?mode=direct' \
 
 `temp` 稳定慢 1.5~2 ms，正是每次 `basic.consume` + `basic.cancel` 的两次往返。完整分析见 `D:\ai\mq\RabbitMQ同步调用实战.md`。
 
+`sendAndReceive` 内部的等待过程（登记 → 阻塞 → 另一条线程按 id 完成）是一个通用的“异步转同步”模式。
+`rpc-client` 里的 `ReplyBridge` 是它的三十行骨架，不接 HTTP 入口；`ReplyBridgeTest` 覆盖正常唤醒、超时、
+迟到回复、并发不串号四种情况。与 Spring 版本的逐行对照见同一份文档的附录 E。
+
 `rpc-client-classic`（同一台机器、每模式 200 次、预热 5 次后统计）：
 
 | 模式 | p50 | p95 | p99 |
