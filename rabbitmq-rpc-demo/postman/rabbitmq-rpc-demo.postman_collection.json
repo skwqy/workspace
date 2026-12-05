@@ -111,6 +111,15 @@
     {
       "name": "13 经典 client 统计",
       "request": { "method": "GET", "url": { "raw": "{{classicBaseUrl}}/api/stats", "host": ["{{classicBaseUrl}}"], "path": ["api", "stats"] } }
+    },
+    {
+      "name": "14 骨架 client（bridge）",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=bridge", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "bridge" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
     }
   ]
 }

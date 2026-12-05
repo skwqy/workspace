@@ -4,6 +4,7 @@
 #
 # 跑经典客户端（rpc-client-classic，8082）时换一组模式即可：
 #   BASE=http://127.0.0.1:8082 MODES="convert message fixed temp_queue" FAIL_MODE=convert bash scripts/smoke.sh
+#   bridge 模式：BASE=http://127.0.0.1:8080 MODES=bridge FAIL_MODE=bridge bash scripts/smoke.sh
 set -u
 BASE=${BASE:-http://127.0.0.1:8080}
 SERVER=${SERVER:-http://127.0.0.1:8081}

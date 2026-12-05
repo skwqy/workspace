@@ -13,7 +13,7 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.stereotype.Service;
 
 /**
- * 同步调用的门面：同一个请求，四种传输形态。
+ * 同步调用的门面：同一个请求，五种传输形态。
  */
 @Service
 public class QuoteRpcService {
@@ -23,19 +23,22 @@ public class QuoteRpcService {
             };
 
     private final Map<Mode, RabbitTemplate> templates = new EnumMap<>(Mode.class);
-    private final RpcTransport rawTransport;
+    private final Map<Mode, RpcTransport> transports = new EnumMap<>(Mode.class);
     private final LatencyRecorder recorder;
     private final RpcClientProperties properties;
 
     public QuoteRpcService(@Qualifier("directReplyToTemplate") RabbitTemplate directReplyToTemplate,
             @Qualifier("tempConsumerTemplate") RabbitTemplate tempConsumerTemplate,
             @Qualifier("fixedReplyTemplate") RabbitTemplate fixedReplyTemplate,
-            RpcTransport rawTransport, LatencyRecorder recorder, RpcClientProperties properties) {
+            @Qualifier("rawAmqpRpcClient") RpcTransport rawTransport,
+            @Qualifier("replyBridgeRpcClient") RpcTransport bridgeTransport,
+            LatencyRecorder recorder, RpcClientProperties properties) {
 
         this.templates.put(Mode.DIRECT, directReplyToTemplate);
         this.templates.put(Mode.TEMP, tempConsumerTemplate);
         this.templates.put(Mode.FIXED, fixedReplyTemplate);
-        this.rawTransport = rawTransport;
+        this.transports.put(Mode.RAW, rawTransport);
+        this.transports.put(Mode.BRIDGE, bridgeTransport);
         this.recorder = recorder;
         this.properties = properties;
     }
@@ -44,10 +47,14 @@ public class QuoteRpcService {
         long start = System.nanoTime();
         String outcome = "ok";
         try {
-            QuoteResponse reply = (mode == Mode.RAW)
-                    ? this.rawTransport.call(request)
-                    : this.templates.get(mode)
-                            .convertSendAndReceiveAsType("", RpcNames.REQUEST_QUEUE, request, QUOTE_RESPONSE);
+            QuoteResponse reply;
+            if (this.transports.containsKey(mode)) {
+                reply = this.transports.get(mode).call(request);
+            }
+            else {
+                reply = this.templates.get(mode)
+                        .convertSendAndReceiveAsType("", RpcNames.REQUEST_QUEUE, request, QUOTE_RESPONSE);
+            }
 
             // 关键语义：等不到回复时 Spring 返回 null 而不是抛异常（RabbitTemplate#exchangeMessages）
             if (reply == null) {

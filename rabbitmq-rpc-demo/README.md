@@ -10,6 +10,7 @@
 | `temp` | `amq.rabbitmq.reply-to` | 每次调用临时 `basicConsume` / `basicCancel` | 关掉共享容器后的行为，多一次往返 |
 | `fixed` | 命名队列 `rpc.quote.reply.client-a` | 常驻 `SimpleMessageListenerContainer` | 老方案，队列必须一实例一个 |
 | `raw` | `amq.rabbitmq.reply-to` | 手写 `Channel.basicConsume` | 不用 `RabbitTemplate`，证明机制本身 |
+| `bridge` | `amq.rabbitmq.reply-to` | 手写骨架 + 常驻订阅 | 不用 Spring 的等待逻辑；一个 channel 常驻 consume，回复线程按 `correlationId` 完成 |
 
 另有一个**经典写法**的调用方 `rpc-client-classic`（8082），只用 `RabbitTemplate` 最基础的 `sendAndReceive` / `convertSendAndReceive`：
 
@@ -65,7 +66,7 @@ curl -s http://127.0.0.1:8080/api/stats
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/quote?mode=direct\|temp\|fixed\|raw` | 发一次同步调用，返回回复 + 端到端耗时 |
+| POST | `/api/quote?mode=direct\|temp\|fixed\|raw\|bridge` | 发一次同步调用，返回回复 + 端到端耗时 |
 | GET | `/api/stats` | 按模式的样本数、ok/timeout/error、p50/p95/p99/max |
 | GET | `/api/info` | 当前超时、队列名、可用模式 |
 | GET | `/server/stats` | 被调方处理的条数、平均/最大服务端耗时 |
@@ -103,12 +104,15 @@ curl -s -X POST 'http://127.0.0.1:8080/api/quote?mode=direct' \
 | `direct` | 5.56 ms | 8.89 ms | 16.28 ms |
 | `raw` | 6.06 ms | 8.23 ms | 13.28 ms |
 | `temp` | 7.11 ms | 10.48 ms | 18.19 ms |
+| `bridge` | 4.82 ms | 6.60 ms | 15.14 ms |
 
 `temp` 稳定慢 1.5~2 ms，正是每次 `basic.consume` + `basic.cancel` 的两次往返。完整分析见 `D:\ai\mq\RabbitMQ同步调用实战.md`。
 
 `sendAndReceive` 内部的等待过程（登记 → 阻塞 → 另一条线程按 id 完成）是一个通用的“异步转同步”模式。
-`rpc-client` 里的 `ReplyBridge` 是它的三十行骨架，不接 HTTP 入口；`ReplyBridgeTest` 覆盖正常唤醒、超时、
-迟到回复、并发不串号四种情况。与 Spring 版本的逐行对照见同一份文档的附录 E。
+`rpc-client` 里的 `ReplyBridge` 是它的三十行骨架；模式 `bridge`（`ReplyBridgeRpcClient`）把骨架接成了真实传输：
+一个 channel 常驻订阅 `amq.rabbitmq.reply-to`，回复由 AMQP 的 I/O 线程按 `correlationId` 调 `complete`，
+多个调用并发在途。实测 p50 4.82 ms，是五种模式里最快的；首次调用约 87 ms（建连接 + 建订阅）。
+单元测试覆盖正常唤醒、超时、迟到回复、发送失败清理、并发不串号。与 Spring 版本的逐行对照见同一份文档的附录 E。
 
 `rpc-client-classic`（同一台机器、每模式 200 次、预热 5 次后统计）：
 
