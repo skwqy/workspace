@@ -1,0 +1,26 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: rpc-server
+  rabbitmq:
+    host: ${RABBITMQ_HOST:127.0.0.1}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:demo}
+    password: ${RABBITMQ_PASSWORD:demo-pass}
+    virtual-host: ${RABBITMQ_VHOST:/}
+    listener:
+      simple:
+        concurrency: 2
+        max-concurrency: 8
+        prefetch: 20
+        # 业务异常时不要把消息无限重回队列（默认 true 会造成毒消息风暴），
+        # 拒绝后进死信队列，调用方则以超时感知失败
+        default-requeue-rejected: false
+
+logging:
+  level:
+    com.example.rabbitmq: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] %logger{20} - %msg%n"

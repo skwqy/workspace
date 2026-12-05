@@ -1,0 +1,26 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: rpc-client
+  rabbitmq:
+    host: ${RABBITMQ_HOST:127.0.0.1}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:demo}
+    password: ${RABBITMQ_PASSWORD:demo-pass}
+    virtual-host: ${RABBITMQ_VHOST:/}
+    connection-timeout: 5s
+
+demo:
+  rpc:
+    # 等回复的上限；也是「模拟同步」时最该先想清楚的数字
+    reply-timeout: 800ms
+    # 固定回复队列，一实例一个
+    fixed-reply-queue: rpc.quote.reply.client-a
+
+logging:
+  level:
+    com.example.rabbitmq: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] %logger{20} - %msg%n"

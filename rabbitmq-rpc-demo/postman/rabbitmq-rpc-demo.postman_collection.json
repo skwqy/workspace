@@ -1,0 +1,75 @@
+{
+  "info": {
+    "name": "rabbitmq-rpc-demo",
+    "description": "RabbitMQ 同步调用四种模式的最小接口集合",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:8080" },
+    { "key": "serverUrl", "value": "http://127.0.0.1:8081" }
+  ],
+  "item": [
+    {
+      "name": "01 正常调用 - direct",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=direct", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "direct" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
+    },
+    {
+      "name": "02 正常调用 - temp",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=temp", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "temp" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
+    },
+    {
+      "name": "03 正常调用 - fixed",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=fixed", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "fixed" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
+    },
+    {
+      "name": "04 正常调用 - raw",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=raw", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "raw" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
+    },
+    {
+      "name": "05 超时 - 服务端 delayMs 2000 > 客户端 800",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=direct", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "direct" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":1,\"delayMs\":2000}" }
+      }
+    },
+    {
+      "name": "06 服务端异常 - 调用方只能超时",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=direct", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "direct" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"FAIL\",\"quantity\":1}" }
+      }
+    },
+    {
+      "name": "07 调用方统计",
+      "request": { "method": "GET", "url": { "raw": "{{baseUrl}}/api/stats", "host": ["{{baseUrl}}"], "path": ["api", "stats"] } }
+    },
+    {
+      "name": "08 被调方统计",
+      "request": { "method": "GET", "url": { "raw": "{{serverUrl}}/server/stats", "host": ["{{serverUrl}}"], "path": ["server", "stats"] } }
+    }
+  ]
+}

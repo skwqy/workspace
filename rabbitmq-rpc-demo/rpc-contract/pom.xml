@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.example.rabbitmq</groupId>
+        <artifactId>rabbitmq-rpc-demo</artifactId>
+        <version>1.0.0</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>rpc-contract</artifactId>
+    <name>rpc-contract</name>
+    <description>调用方与被调方共享的报文契约与队列命名</description>
+
+    <!-- 刻意零依赖：契约模块只放 record 与常量，两边都依赖它，但谁也不把 Spring 拖进来 -->
+</project>
