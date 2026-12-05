@@ -1,0 +1,75 @@
+{
+  "info": {
+    "name": "kafka-rpc-demo",
+    "description": "Kafka 同步调用（Request-Reply over Kafka）三种模式的最小接口集合",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:8090" },
+    { "key": "serverUrl", "value": "http://127.0.0.1:8091" }
+  ],
+  "item": [
+    {
+      "name": "01 replying - ReplyingKafkaTemplate",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=replying", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "replying" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
+    },
+    {
+      "name": "02 shared - 手写 correlationId 匹配",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=shared", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "shared" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
+    },
+    {
+      "name": "03 raw - 裸 KafkaProducer/KafkaConsumer",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=raw", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "raw" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
+    },
+    {
+      "name": "04 超时（delayMs=2000 > 800ms）",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=replying", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "replying" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":1,\"delayMs\":2000}" }
+      }
+    },
+    {
+      "name": "05 服务端异常（sku=FAIL → 调用方只能超时）",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=replying", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "replying" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"FAIL\",\"quantity\":1}" }
+      }
+    },
+    {
+      "name": "06 未知 mode（400）",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{baseUrl}}/api/quote?mode=temp", "host": ["{{baseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "temp" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":1}" }
+      }
+    },
+    {
+      "name": "07 调用方统计",
+      "request": { "method": "GET", "url": { "raw": "{{baseUrl}}/api/stats", "host": ["{{baseUrl}}"], "path": ["api", "stats"] } }
+    },
+    {
+      "name": "08 被调方统计",
+      "request": { "method": "GET", "url": { "raw": "{{serverUrl}}/server/stats", "host": ["{{serverUrl}}"], "path": ["server", "stats"] } }
+    }
+  ]
+}

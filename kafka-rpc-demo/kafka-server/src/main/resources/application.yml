@@ -1,0 +1,33 @@
+server:
+  port: 8091
+
+spring:
+  application:
+    name: kafka-server
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:127.0.0.1:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # Jackson 3 版序列化器（Boot 4 对齐）；默认 addTypeInfo=true，会写类型头供调用方按头反序列化
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      acks: all
+    consumer:
+      group-id: rpc-quote-server
+      auto-offset-reset: latest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      # ErrorHandlingDeserializer 的真正委托者；类型来自消息头，default.type 只是兜底
+      properties:
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+        spring.json.trusted.packages: com.example.kafka.rpc.contract
+        spring.json.value.default.type: com.example.kafka.rpc.contract.QuoteRequest
+        spring.json.use.type.headers: true
+    listener:
+      # 业务异常时不要无限重试把分区卡死：重试几次后放弃并跳过（调用方将以超时感知失败）
+      ack-mode: record
+
+logging:
+  level:
+    com.example.kafka: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] %logger{20} - %msg%n"

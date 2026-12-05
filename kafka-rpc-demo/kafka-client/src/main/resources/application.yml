@@ -1,0 +1,19 @@
+server:
+  port: 8090
+
+spring:
+  application:
+    name: kafka-client
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:127.0.0.1:9092}
+
+demo:
+  rpc:
+    # 等回复的超时；设小是为了方便演示超时（服务端 delayMs=2000 时必超时）
+    reply-timeout: 800ms
+
+logging:
+  level:
+    com.example.kafka: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] %logger{20} - %msg%n"
