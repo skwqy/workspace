@@ -1,0 +1,29 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: rpc-client-classic
+  rabbitmq:
+    host: ${RABBITMQ_HOST:127.0.0.1}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:demo}
+    password: ${RABBITMQ_PASSWORD:demo-pass}
+    virtual-host: ${RABBITMQ_VHOST:/}
+    connection-timeout: 5s
+    template:
+      # 等回复的上限；Boot 的 RabbitTemplateConfigurer 会把它写进每一个自建 RabbitTemplate
+      reply-timeout: 800ms
+
+demo:
+  rpc:
+    # 固定回复队列，一实例一个（与 rpc-client 的 client-a 区分，两个调用方可同时跑）
+    fixed-reply-queue: rpc.quote.reply.client-classic
+    # convert 模式反序列化回复时要信任的包。留空（--demo.rpc.trusted-package=）即可复现「not in the trusted packages」
+    trusted-package: com.example.rabbitmq.rpc.contract
+
+logging:
+  level:
+    com.example.rabbitmq: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] %logger{20} - %msg%n"

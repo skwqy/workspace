@@ -21,6 +21,14 @@ public final class RpcNames {
     public static final String FIXED_REPLY_QUEUE = "rpc.quote.reply.client-a";
 
     /**
+     * 经典调用方（rpc-client-classic）的固定回复队列。
+     *
+     * <p>与 {@link #FIXED_REPLY_QUEUE} 是两个不同的名字：两个调用方同时运行时各收各的回复，
+     * 正好用来验证「命名回复队列必须一实例一个」。
+     */
+    public static final String FIXED_REPLY_QUEUE_CLASSIC = "rpc.quote.reply.client-classic";
+
+    /**
      * AMQP 0-9-1 的 Direct Reply-To 伪队列地址，由 RabbitMQ 约定，不是真实队列。
      *
      * <p>客户端把 {@code reply_to} 写成它，broker 会在 channel 上把这个属性改写成

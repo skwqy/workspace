@@ -1,12 +1,13 @@
 {
   "info": {
     "name": "rabbitmq-rpc-demo",
-    "description": "RabbitMQ 同步调用四种模式的最小接口集合",
+    "description": "RabbitMQ 同步调用多种模式的最小接口集合：01-08 对应 rpc-client（8080），09-13 对应 rpc-client-classic（8082）",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
     { "key": "baseUrl", "value": "http://127.0.0.1:8080" },
-    { "key": "serverUrl", "value": "http://127.0.0.1:8081" }
+    { "key": "serverUrl", "value": "http://127.0.0.1:8081" },
+    { "key": "classicBaseUrl", "value": "http://127.0.0.1:8082" }
   ],
   "item": [
     {
@@ -70,6 +71,46 @@
     {
       "name": "08 被调方统计",
       "request": { "method": "GET", "url": { "raw": "{{serverUrl}}/server/stats", "host": ["{{serverUrl}}"], "path": ["server", "stats"] } }
+    },
+    {
+      "name": "09 经典 client - convertSendAndReceive（convert）",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{classicBaseUrl}}/api/quote?mode=convert", "host": ["{{classicBaseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "convert" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
+    },
+    {
+      "name": "10 经典 client - sendAndReceive 收发 Message（message）",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{classicBaseUrl}}/api/quote?mode=message", "host": ["{{classicBaseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "message" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
+    },
+    {
+      "name": "11 经典 client - 固定回复队列（fixed）",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{classicBaseUrl}}/api/quote?mode=fixed", "host": ["{{classicBaseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "fixed" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
+    },
+    {
+      "name": "12 经典 client - 临时回复队列（temp_queue）",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": { "raw": "{{classicBaseUrl}}/api/quote?mode=temp_queue", "host": ["{{classicBaseUrl}}"], "path": ["api", "quote"], "query": [{ "key": "mode", "value": "temp_queue" }] },
+        "body": { "mode": "raw", "raw": "{\"sku\":\"SKU-1\",\"quantity\":3}" }
+      }
+    },
+    {
+      "name": "13 经典 client 统计",
+      "request": { "method": "GET", "url": { "raw": "{{classicBaseUrl}}/api/stats", "host": ["{{classicBaseUrl}}"], "path": ["api", "stats"] } }
     }
   ]
 }

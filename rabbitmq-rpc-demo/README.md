@@ -11,6 +11,15 @@
 | `fixed` | 命名队列 `rpc.quote.reply.client-a` | 常驻 `SimpleMessageListenerContainer` | 老方案，队列必须一实例一个 |
 | `raw` | `amq.rabbitmq.reply-to` | 手写 `Channel.basicConsume` | 不用 `RabbitTemplate`，证明机制本身 |
 
+另有一个**经典写法**的调用方 `rpc-client-classic`（8082），只用 `RabbitTemplate` 最基础的 `sendAndReceive` / `convertSendAndReceive`：
+
+| 模式 | 调用入口 | 回复地址 | 说明 |
+|---|---|---|---|
+| `convert` | `convertSendAndReceive(routingKey, Object)` | `amq.rabbitmq.reply-to` | 最常见的教程写法；回复类型靠服务端写的 `__TypeId__` 头，**必须信任契约包** |
+| `message` | `sendAndReceive(routingKey, Message)` | `amq.rabbitmq.reply-to` | 收发原始 `Message`，在本地给出回复类型，不依赖服务端写的类名 |
+| `fixed` | `convertSendAndReceive(...)` | 命名队列 `rpc.quote.reply.client-classic` | 常驻监听容器 |
+| `temp_queue` | `convertSendAndReceive(...)` | 每次调用 `queueDeclare` 出的 `amq.gen-*` | Direct Reply-To 出现之前的老办法，最慢 |
+
 ## 目录
 
 ```
@@ -19,7 +28,9 @@ rabbitmq-rpc-demo/
 ├── rpc-contract/           # 共享报文：QuoteRequest / QuoteResponse / 队列名常量（零依赖）
 ├── rpc-server/             # 被调方：@RabbitListener 消费 → 返回值自动回复（8081）
 ├── rpc-client/             # 调用方：REST → RabbitTemplate.sendAndReceive（8080）
-└── postman/                # 接口集合
+├── rpc-client-classic/     # 经典写法调用方：只用 sendAndReceive / convertSendAndReceive（8082）
+├── scripts/smoke.sh        # 一键跑一遍各模式 + 失败语义 + 队列现状
+└── postman/                # 接口集合（01-08 → 8080，09-13 → 8082）
 ```
 
 ## 快速开始
@@ -33,9 +44,14 @@ docker compose ps           # 等 (healthy)
 # 2. 构建
 mvn -q -DskipTests package
 
-# 3. 起被调方、调用方（两个终端）
+# 3. 起被调方、调用方（各自一个终端）
 java -jar rpc-server/target/rpc-server-1.0.0.jar
-java -jar rpc-client/target/rpc-client-1.0.0.jar
+java -jar rpc-client/target/rpc-client-1.0.0.jar                   # direct / temp / fixed / raw
+java -jar rpc-client-classic/target/rpc-client-classic-1.0.0.jar   # convert / message / fixed / temp_queue
+
+# 3.1 或者用脚本一键跑完（换 BASE / MODES 即可切换调用方）
+bash scripts/smoke.sh
+BASE=http://127.0.0.1:8082 MODES="convert message fixed temp_queue" FAIL_MODE=convert bash scripts/smoke.sh
 
 # 4. 调一次
 curl -s -X POST 'http://127.0.0.1:8080/api/quote?mode=direct' \
@@ -53,6 +69,9 @@ curl -s http://127.0.0.1:8080/api/stats
 | GET | `/api/stats` | 按模式的样本数、ok/timeout/error、p50/p95/p99/max |
 | GET | `/api/info` | 当前超时、队列名、可用模式 |
 | GET | `/server/stats` | 被调方处理的条数、平均/最大服务端耗时 |
+
+`rpc-client-classic`（8082）的接口与上表相同，只是 `mode` 换成 `convert`、`message`、`fixed`、`temp_queue`（默认 `convert`），
+响应多一个 `replyTypeId`：`message` 模式下是回复消息里 `__TypeId__` 头的值，其余模式为 `null`。
 
 ### 三个可直接复现的实验
 
@@ -87,15 +106,39 @@ curl -s -X POST 'http://127.0.0.1:8080/api/quote?mode=direct' \
 
 `temp` 稳定慢 1.5~2 ms，正是每次 `basic.consume` + `basic.cancel` 的两次往返。完整分析见 `D:\ai\mq\RabbitMQ同步调用实战.md`。
 
+`rpc-client-classic`（同一台机器、每模式 200 次、预热 5 次后统计）：
+
+| 模式 | p50 | p95 | p99 |
+|---|---|---|---|
+| `message` | 5.48 ms | 7.71 ms | 15.38 ms |
+| `fixed` | 5.53 ms | 7.28 ms | 13.02 ms |
+| `convert` | 6.70 ms | 8.51 ms | 11.15 ms |
+| `temp_queue` | 14.21 ms | 19.34 ms | 24.57 ms |
+
+`convert` 与 `message` 走同一条回复通道，差别只是「按 `__TypeId__` 头反序列化」与「按本地类型反序列化」。
+`temp_queue` 慢一倍以上：每次调用都在 broker 上真实创建并删除一个队列
+（服务端日志里 217 次调用对应 217 个不同的 `amq.gen-*` 名字，调用结束后一个都不剩）。
+
 ## 注意
 
 - 两种 Direct Reply-To 模式要求 `reply_to` 走默认交换机，且回复消费者必须 `autoAck=true`；违反会收到 `precondition_failed`。
 - `fixed` 模式的回复队列**不能多实例共用**，否则会串消息；生产上拼实例名。
 - 服务端业务异常默认不会回复，调用方只能超时；需要明确错误语义时，应返回带错误码的响应对象，而不是抛异常。
 - 本示例把 `demo.rpc.reply-timeout` 设成 800ms 是为了方便演示超时；生产上通常 1~5s，并且要小于上游 HTTP 超时。
+- **`convertSendAndReceive` 要求调用方信任回复类型所在的包**。Spring 默认只信 `java.util` 与 `java.lang`，
+  业务类一律拒绝，报 `The class '...' is not in the trusted packages`。`rpc-client-classic` 用
+  `new JacksonJsonMessageConverter("com.example.rabbitmq.rpc.contract")` 放行；想复现失败可以再起一个实例：
 
-## 升级到 Boot 4 时踩过的三个坑
+  ```bash
+  java -jar rpc-client-classic/target/rpc-client-classic-1.0.0.jar --server.port=8083 --demo.rpc.trusted-package= --demo.rpc.fixed-reply-queue=rpc.quote.reply.untrusted
+  # convert / fixed → 502 transport_error；message → 200（类型在本地给出，不需要信任）
+  ```
+
+## 升级到 Boot 4 时踩过的坑
 
 1. **`long` 字段不能缺省**：Boot 4 的 Jackson 3 默认 `FAIL_ON_NULL_FOR_PRIMITIVES`，JSON 少一个 `delayMs` 直接 400。改用 `Long`。
 2. **`setReplyQueue(Queue)` 已移除**：Spring AMQP 4.x 用 `setReplyAddress(String)`，纯队列名走默认交换机。
 3. **Jackson 3 转换器的 hint 只认 `ParameterizedTypeReference`**：传 `Class` 会被忽略，反序列化成 `LinkedHashMap`。`raw` 模式第一次实现时就栽在这里。
+4. **信任包是精确匹配，不是前缀匹配**：`DefaultJacksonJavaTypeMapper.isTrustedPackage` 用的是 `packageName.equals(trustedPackage)`，
+   信任 `com.example.rabbitmq.rpc` 并不能覆盖 `com.example.rabbitmq.rpc.contract`。
+5. **`sendAndReceive(routingKey, Message)` 的请求 `Message` 不能预先写 `replyTo`**：Spring 要自己填回复地址和 `correlationId`，已有值会触发 `Assert.isNull` 失败。

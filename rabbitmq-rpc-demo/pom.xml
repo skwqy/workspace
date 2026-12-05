@@ -16,12 +16,13 @@
     <version>1.0.0</version>
     <packaging>pom</packaging>
     <name>rabbitmq-rpc-demo</name>
-    <description>RabbitMQ 同步调用（RPC over AMQP）四种形态的可运行示例</description>
+    <description>RabbitMQ 同步调用（RPC over AMQP）多种形态的可运行示例</description>
 
     <modules>
         <module>rpc-contract</module>
         <module>rpc-server</module>
         <module>rpc-client</module>
+        <module>rpc-client-classic</module>
     </modules>
 
     <properties>
