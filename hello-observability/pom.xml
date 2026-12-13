@@ -7,7 +7,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.1</version>
+        <version>4.2.0</version>
         <relativePath/>
     </parent>
 
@@ -15,15 +15,12 @@
     <artifactId>hello-observability</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <name>hello-observability</name>
-    <description>可观测性三支柱样例：Micrometer/Prometheus pull + OTel Agent 链路 + Logback→Filebeat→Kafka→Logstash→ES→Kibana</description>
+    <description>可观测性三支柱样例：Micrometer/Prometheus pull + OTel SDK（spring-boot-starter-opentelemetry）链路 + Logback→Filebeat→Kafka→Logstash→ES→Kibana</description>
 
     <properties>
         <java.version>25</java.version>
         <!-- 日志结构化编码器：输出 JSON 到文件，供 Filebeat 采集 -->
         <logstash-encoder.version>8.1</logstash-encoder.version>
-        <!-- 只做编译期 API 依赖；运行时由 opentelemetry-javaagent 2.33.1 提供实现 -->
-        <opentelemetry.version>1.67.0</opentelemetry.version>
-        <opentelemetry-instrumentation.version>2.33.1</opentelemetry-instrumentation.version>
     </properties>
 
     <dependencies>
@@ -59,16 +56,12 @@
             <version>${logstash-encoder.version}</version>
         </dependency>
 
-        <!-- 链路：只用 OTel API 手工埋点（SDK/导出全部由 javaagent 提供，pom 里不引 SDK） -->
+        <!-- 链路：OTel SDK 全家桶（Boot 4.2 starter 自带 micrometer-tracing-bridge-otel +
+             opentelemetry-exporter-otlp + opentelemetry-sdk），由 Boot 自动装配 OpenTelemetrySdk bean；
+             版本由 Boot BOM 管理，这里不写版本、也不自己引 opentelemetry-bom -->
         <dependency>
-            <groupId>io.opentelemetry</groupId>
-            <artifactId>opentelemetry-api</artifactId>
-        </dependency>
-        <!-- @WithSpan / @SpanAttribute 注解，运行时由 agent 的 annotations 插桩织入（不需要 AspectJ） -->
-        <dependency>
-            <groupId>io.opentelemetry.instrumentation</groupId>
-            <artifactId>opentelemetry-instrumentation-annotations</artifactId>
-            <version>${opentelemetry-instrumentation.version}</version>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-opentelemetry</artifactId>
         </dependency>
 
         <dependency>
@@ -77,19 +70,6 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
-
-    <dependencyManagement>
-        <dependencies>
-            <!-- opentelemetry-api 的版本由 OTel BOM 统一管理（Boot 4 的 BOM 不管理 OTel 运行时） -->
-            <dependency>
-                <groupId>io.opentelemetry</groupId>
-                <artifactId>opentelemetry-bom</artifactId>
-                <version>${opentelemetry.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-        </dependencies>
-    </dependencyManagement>
 
     <build>
         <plugins>

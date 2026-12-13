@@ -2,8 +2,8 @@
 <!--
   日志落地的核心决定：
   1) 控制台给人看（带 trace_id/span_id 的彩色排版）；文件给机器看（JSON，一行一条）。
-  2) trace_id / span_id / trace_flags 三个 MDC key 由 opentelemetry-javaagent 自动注入，
-     业务代码一行都不用写 —— 这是"日志能和链路对上号"的根本原因。
+  2) trace_id / span_id 两个 MDC key 由 Micrometer Tracing 自动注入（Boot 的日志关联机制，
+     key 名在 application.yml 的 management.tracing.mdc.* 里配置）—— 这是"日志能和链路对上号"的根本原因。
   3) JSON 文件由 Filebeat 以 filestream + ndjson 采集，往下游 Kafka → Logstash → ES。
 -->
 <configuration>
@@ -35,7 +35,7 @@
         <encoder class="net.logstash.logback.encoder.LogstashEncoder">
             <timeZone>Asia/Shanghai</timeZone>
             <timestampPattern>yyyy-MM-dd'T'HH:mm:ss.SSSXXX</timestampPattern>
-            <!-- 把 MDC 整体平铺到 JSON 顶层：trace_id / span_id / trace_flags 就是从这里来的 -->
+            <!-- 把 MDC 整体平铺到 JSON 顶层：trace_id / span_id 就是从这里来的 -->
             <includeMdc>true</includeMdc>
             <includeContext>false</includeContext>
             <includeTags>false</includeTags>

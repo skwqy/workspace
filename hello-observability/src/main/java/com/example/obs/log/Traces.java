@@ -17,8 +17,8 @@ public final class Traces {
     }
 
     /**
-     * 优先走 OTel API；agent 未挂载时回退到 MDC（agent 若挂载过，MDC 里也会有 trace_id）。
-     * 两者都没有就返回空串，绝不让可观测性代码把业务打挂。
+     * 优先走 OTel API（Boot 自动装配的 OpenTelemetrySdk 与桥接共享同一上下文，能读到 Observation 的 span）；
+     * 当前不在任何 span 里时回退到 MDC。两者都没有就返回空串，绝不让可观测性代码把业务打挂。
      */
     public static String traceId() {
         SpanContext ctx = Span.current().getSpanContext();

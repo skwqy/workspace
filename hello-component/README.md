@@ -1,4 +1,4 @@
-# hello-component —— Spring Boot 4.1.1 + MySQL + Redis + Kafka 组件串联样例
+# hello-component —— Spring Boot 4.2.0 + MySQL + Redis + Kafka 组件串联样例
 
 > **这个工程是什么**：在 hello-world 模板（见其 README）之上，把学习栈的 **MySQL、Redis、Kafka** 三个组件真正用起来，并完整记录了 Boot 4 + 容器环境下的五个踩坑实录（见 §六）。
 >

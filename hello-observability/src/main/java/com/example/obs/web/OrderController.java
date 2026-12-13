@@ -25,8 +25,8 @@ public class OrderController {
     }
 
     /**
-     * 下单。HTTP server span 由 agent 自动创建（无需一行代码），
-     * 方法内部的 {@code @WithSpan} 与手工 span 会自动挂成它的子 span。
+     * 下单。HTTP server span 由 Boot 的 Web 观测自动创建（Micrometer Observation → bridge-otel 桥接，无需一行代码），
+     * 方法内部的 {@code @Observed} 与手工 span 会自动挂成它的子 span。
      */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)

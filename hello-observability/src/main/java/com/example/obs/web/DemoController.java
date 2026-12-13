@@ -43,7 +43,7 @@ public class DemoController {
         return new DemoResult("slow", ms, Traces.traceId());
     }
 
-    /** 造错：未捕获异常 → 500，agent 会把 server span 标成 ERROR 并记录 exception 事件 */
+    /** 造错：未捕获异常 → 500，server span 会被标成 ERROR 并记录 exception 事件 */
     @GetMapping("/fail")
     public DemoResult fail(@RequestParam(defaultValue = "boom") String reason) {
         throw new IllegalStateException("intentional failure: " + reason);

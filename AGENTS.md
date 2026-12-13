@@ -13,7 +13,7 @@
 | 宿主工具链 | JDK 25.0.1、Maven 3.9.16（已配阿里云镜像） |
 | 使用模式 | 用户**大部分时间不跑容器**——开工先起环境，收工执行归零脚本 |
 
-**版本约定（新项目必须遵守）**：Java 后端项目统一 **JDK 25**（pom 里 `java.version=25`，容器基座配套 `eclipse-temurin:25-jre`）+ **Spring Boot 4.1.1**（parent 的 `<version>` 写死 `4.1.1`，依赖已经阿里云镜像实测可正常解析）。§4 的 hello-world / hello-component 即此版本的落地模板。
+**版本约定（新项目必须遵守）**：Java 后端项目统一 **JDK 25**（pom 里 `java.version=25`，容器基座配套 `eclipse-temurin:25-jre`）+ **Spring Boot 4.2.0**（parent 的 `<version>` 写死 `4.2.0`，依赖已经阿里云镜像实测可正常解析）。§4 的 hello-world / hello-component / hello-observability 即此版本的落地模板。
 
 ## 2. 学习栈 study-stack（本目录下的依赖中心）
 
@@ -39,9 +39,9 @@ cmd/PowerShell 跑不了 `.sh`——用 `.cmd` 双击版或 `bash <脚本>`；�
 
 | 工程 | 内容 | 给新项目的价值 |
 |---|---|---|
-| `hello-world\` | Boot 4.1.1 纯 Web：Dockerfile 模板 A（多阶段+分层）、逐行对照表、全流程 README | **纯 Web 项目从它复制**；Dockerfile 写法以它为准 |
-| `hello-component\` | Boot 4.1.1 + MySQL/Redis/Kafka 串联：JPA、双 listener、数据资产清单（表 DDL/Topic/Redis Key 见其 README §三 与 `db/schema.sql`）、Postman 集合（`postman\*.json`） | **要连中间件的项目从它复制** |
-| `hello-observability\` | Boot 4.1.1 观测体系：Micrometer→Prometheus pull（15s）、OTel javaagent→collector→Jaeger、Logback→Filebeat→Kafka→Logstash→ES→Kibana；`docker-stacks\obs-stack` 是配套后端栈 | **要接观测三件套的项目从它复制**；指标/链路/日志的埋点与配置以它为准 |
+| `hello-world\` | Boot 4.2.0 纯 Web：Dockerfile 模板 A（多阶段+分层）、逐行对照表、全流程 README | **纯 Web 项目从它复制**；Dockerfile 写法以它为准 |
+| `hello-component\` | Boot 4.2.0 + MySQL/Redis/Kafka 串联：JPA、双 listener、数据资产清单（表 DDL/Topic/Redis Key 见其 README §三 与 `db/schema.sql`）、Postman 集合（`postman\*.json`） | **要连中间件的项目从它复制** |
+| `hello-observability\` | Boot 4.2.0 观测体系：Micrometer→Prometheus pull（15s）、OTel SDK（spring-boot-starter-opentelemetry）→collector→Jaeger、Logback→Filebeat→Kafka→Logstash→ES→Kibana；`docker-stacks\obs-stack` 是配套后端栈 | **要接观测三件套的项目从它复制**；指标/链路/日志的埋点与配置以它为准 |
 
 新项目套路：复制模板 → 改 groupId/artifactId/包路径 → 接口配 Postman 集合 → 数据资产（表 DDL/Topic/Key）写进 README。
 
@@ -59,7 +59,7 @@ cmd/PowerShell 跑不了 `.sh`——用 `.cmd` 双击版或 `bash <脚本>`；�
 10. 休眠唤醒后容器网络异常/命令卡死 → `wsl --shutdown` 后重开 Docker Desktop。
 11. **Boot 4 把 `spring-boot-starter-aop` 改名为 `spring-boot-starter-aspectj`**——老名已不在 BOM 里，写上直接报 `version is missing`；`@Observed` 还需要自己声明 `ObservedAspect` bean（默认不装配）。
 12. **别自己 new `PrometheusMeterRegistry` 来加 exemplar**——端点用的是 Boot 自己的 `PrometheusRegistry` bean，两个实例会导致 `/actuator/prometheus` 返回 200 但内容为空；只需提供 `io.prometheus.metrics.tracer.common.SpanContext` bean。
-13. **OTel agent 下载走阿里云 Maven 镜像**（`io/opentelemetry/javaagent/opentelemetry-javaagent`），GitHub Release 的二进制域名国内常断流，见 `hello-observability/scripts/fetch-otel-agent.sh`。
+13. ~~OTel agent 下载~~ **已废弃**：hello-observability 已于 2026-12 从 javaagent 迁到 OTel SDK（pom 内依赖，无外挂 jar），`fetch-otel-agent.sh` 已删除；collector 镜像要用 ghcr.io 官方源（Docker Hub 的 otel/* 已停止发布、旧 tag 被清）。
 
 ## 6. 参考文档（按需查阅，均在 `D:\ai\tools\`）
 
@@ -73,7 +73,7 @@ cmd/PowerShell 跑不了 `.sh`——用 `.cmd` 双击版或 `bash <脚本>`；�
 
 ## 7. 给 AI 的协作约定
 
-- **版本约定**：新建 Spring Boot 项目时 parent 用 **4.1.1**、`java.version` 用 **25**（见 §1 版本约定），容器基座 `eclipse-temurin:25-jre`
+- **版本约定**：新建 Spring Boot 项目时 parent 用 **4.2.0**、`java.version` 用 **25**（见 §1 版本约定），容器基座 `eclipse-temurin:25-jre`
 - **先依赖后应用**：部署任何连库应用前，先 `startup-all.sh` 并确认 `docker compose ps` 三服务全部 `(healthy)`。
 - **改代码部署循环**：`mvn -q package -DskipTests` → `docker build -t <名>:dev .` → `docker rm -f <名>` → `docker run -d --name <名> -p 127.0.0.1:<宿主>:8080 <名>:dev`（连中间件记得注入 `host.docker.internal` 相关环境变量，见样例工程 README）。
 - **验证优先级**：actuator/health → Postman 集合 → curl（避开中文参数）。

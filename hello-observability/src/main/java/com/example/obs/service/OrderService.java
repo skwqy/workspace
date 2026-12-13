@@ -9,8 +9,6 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Scope;
-import io.opentelemetry.instrumentation.annotations.SpanAttribute;
-import io.opentelemetry.instrumentation.annotations.WithSpan;
 import java.util.concurrent.ThreadLocalRandom;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,15 +18,19 @@ import org.springframework.stereotype.Service;
 /**
  * 下单核心服务 —— 三支柱的"埋点样板"集中在这里。
  *
- * <p>一个方法上同时出现三类埋点，正好用来说明它们的边界：
+ * <p>一个方法上同时出现几类埋点，正好用来说明它们的边界：
  * <table border="1">
  *   <caption>埋点方式对照</caption>
  *   <tr><th>写法</th><th>产出</th><th>去哪</th></tr>
- *   <tr><td>{@code @Observed}</td><td>Observation → Timer/长任务指标</td><td>Prometheus</td></tr>
- *   <tr><td>{@code @WithSpan}</td><td>Span（方法级）</td><td>Jaeger</td></tr>
+ *   <tr><td>{@code @Observed}</td><td>Observation → Timer <b>和</b> Span（桥接）</td><td>Prometheus + Jaeger</td></tr>
  *   <tr><td>{@code tracer.spanBuilder(...)}</td><td>Span + 业务属性/事件/异常</td><td>Jaeger</td></tr>
  *   <tr><td>{@code log.info(...)}</td><td>结构化日志（自动带 trace_id/span_id）</td><td>ES/Kibana</td></tr>
  * </table>
+ *
+ * <p>原 javaagent 方案下的 {@code @WithSpan}/{@code @SpanAttribute} 注解已移除：
+ * 那两个注解只被 agent 的字节码插桩消费，纯 SDK 路径不会织入 —— 没删的话会出现
+ * "编译通过、启动正常、但 Jaeger 里少了方法级 span"的静默失效。方法级 span 改用
+ * 手工 {@code tracer.spanBuilder(...)}（见 {@link #reserveInventory}）或 {@code @Observed}。
  */
 @Service
 public class OrderService {
@@ -53,12 +55,12 @@ public class OrderService {
     /**
      * 下单。
      *
-     * <p>注解顺序说明：{@code @Observed} 与 {@code @WithSpan} 各自独立生效，
-     * 谁先谁后取决于切面 order，互不依赖；即便摘掉其中一个，另一个照常工作。
+     * <p>SDK 方案下 {@code @Observed} 是"一箭双雕"的那个注解：经 bridge-otel 桥接后，
+     * span 名取 {@code contextualName}（place-order），指标名取 {@code name}（order.place），
+     * 一个注解同时喂两个后端 —— 这正是从 agent 方案迁移过来的最大收益。
      */
     @Observed(name = "order.place", contextualName = "place-order")
-    @WithSpan("order.place")
-    public OrderResult place(@SpanAttribute("order.sku") String sku, @SpanAttribute("order.qty") int qty) {
+    public OrderResult place(String sku, int qty) {
         long startNs = System.nanoTime();
         metrics.enter();
         try {
@@ -103,7 +105,7 @@ public class OrderService {
     /**
      * 手工 span 的"教学样本"：属性、事件、异常、状态码全都写了一遍。
      *
-     * <p>为什么这里不用 {@code @WithSpan}？因为要在 span 上挂<b>运行时才知道</b>的属性（sku/qty/仓库），
+     * <p>为什么不用 {@code @Observed}？因为要在 span 上挂<b>运行时才知道</b>的属性（sku/qty/仓库），
      * 还要在失败分支里显式置 ERROR 并记录异常事件 —— 注解做不到这么细。
      */
     private double reserveInventory(String sku, int qty) {
@@ -112,7 +114,7 @@ public class OrderService {
                 .setAttribute(QTY, qty)
                 .startSpan();
         // makeCurrent 把 span 放进当前 Context：这段代码里打出的日志、发起的下游调用、
-        // 甚至新起的 @WithSpan 方法，都会挂到这个 span 下面
+        // 甚至新起的方法级 span，都会挂到这个 span 下面
         try (Scope ignored = span.makeCurrent()) {
             sleep(ThreadLocalRandom.current().nextInt(30, 80));
             if (qty > 20) {

@@ -5,7 +5,6 @@ import io.micrometer.core.aop.TimedAspect;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
 import io.micrometer.observation.aop.ObservedAspect;
-import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.trace.Tracer;
 import org.springframework.context.annotation.Bean;
@@ -14,13 +13,15 @@ import org.springframework.context.annotation.Configuration;
 /**
  * 指标埋点与链路埋点的"接线板"。
  *
- * <p>本工程刻意把两套埋点分开接：
- * <ul>
- *   <li>{@code @Observed} / {@code @Timed} / {@code @Counted} → Micrometer Observation → 指标（pull 模型）；</li>
- *   <li>{@code @WithSpan} / {@link Tracer} → OpenTelemetry API → 链路（由 javaagent 提供 SDK 与导出）。</li>
- * </ul>
- * 这是 javaagent 方案与"Micrometer Tracing + Observation 桥"方案最大的差别：
- * 指标和链路的埋点各写各的，不共享一个 Observation 上下文，二者靠 <b>exemplar</b> 和 <b>日志里的 trace_id</b> 对上号。
+ * <p>改造为 OTel SDK 方案（spring-boot-starter-opentelemetry）后的关键差别：
+ * {@code @Observed} 产出的 Observation 会经 micrometer-tracing-bridge-otel 桥接成 span，
+ * 也就是说 <b>一次 {@code @Observed} 埋点同时产出 Timer（进 Prometheus）和 Span（进 Jaeger）</b>，
+ * 两套埋点共享同一个上下文 —— 这是 SDK 方案相对 javaagent 方案最大的架构红利。
+ *
+ * <p>{@link OpenTelemetry} 实例不再由 agent 全局注入，而是 Boot 的
+ * {@code OpenTelemetrySdkAutoConfiguration} 自动装配的 {@code OpenTelemetrySdk} bean：
+ * 里面已经装好了 Resource（service.name 来自 spring.application.name）、采样器与 OTLP exporter。
+ * 业务代码只管从这里拿 {@link Tracer} 手工埋点，不感知 SDK 初始化细节。
  */
 @Configuration(proxyBeanMethods = false)
 public class TelemetryConfig {
@@ -58,18 +59,16 @@ public class TelemetryConfig {
     }
 
     /**
-     * 让业务代码能注入 {@link OpenTelemetry} 的"唯一正确姿势"。
+     * 业务手工埋点用的 {@link Tracer}，从 Boot 自动装配的 {@code OpenTelemetrySdk} 里取。
      *
-     * <p>agent 在 premain 阶段初始化 {@link GlobalOpenTelemetry} 并把它全局固定住，
-     * 所以这里拿到的就是 agent 装配好的、带 OTLP exporter 的那个实例。
-     * 如果没挂 agent，{@code GlobalOpenTelemetry.get()} 返回 no-op 实现，业务代码照样能跑（链路为空）——
-     * 这正是"对代码零侵入、可随时摘掉"的好处。
+     * <p>注意：不要自己 {@code OpenTelemetrySdk.builder().build()} 再注册成 {@code OpenTelemetry} bean ——
+     * Boot 已经有一个装好 exporter/采样器/Resource 的实例，再造一个是"两个 SDK"事故源
+     * （与不要自己 new PrometheusMeterRegistry 是同一类错误）。
+     *
+     * <p>boot 自动装配的 SDK 走 micrometer-tracing-bridge-otel 的同一个 OTel Context 存储，
+     * 所以这里建的 span 会自然挂到 Observation（HTTP server span / {@code @Observed}）下面，
+     * 反之 {@code Span.current()} 也能读到 Observation 的当前 span。
      */
-    @Bean
-    public OpenTelemetry openTelemetry() {
-        return GlobalOpenTelemetry.get();
-    }
-
     @Bean
     public Tracer tracer(OpenTelemetry openTelemetry) {
         return openTelemetry.getTracer("com.example.obs", "0.0.1");

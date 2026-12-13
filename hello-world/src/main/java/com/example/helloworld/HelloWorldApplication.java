@@ -19,6 +19,6 @@ public class HelloWorldApplication {
     public String hello() throws Exception {
         // hostname 能看出代码跑在哪个容器里
         String host = InetAddress.getLocalHost().getHostName();
-        return "Hello, World!  (Spring Boot 4.1.1 | host=" + host + " | " + LocalDateTime.now() + ")";
+        return "Hello, World!  (Spring Boot 4.2.0 | host=" + host + " | " + LocalDateTime.now() + ")";
     }
 }

@@ -7,7 +7,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.1</version>
+        <version>4.2.0</version>
         <relativePath/>
     </parent>
 
@@ -15,7 +15,7 @@
     <artifactId>hello-world</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <name>hello-world</name>
-    <description>Hello World on Spring Boot 4.1.1, deployed via Docker</description>
+    <description>Hello World on Spring Boot 4.2.0, deployed via Docker</description>
 
     <properties>
         <java.version>25</java.version>

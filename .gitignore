@@ -12,3 +12,6 @@ target/
 # 操作系统
 Thumbs.db
 .DS_Store
+
+# WorkBuddy 工作区数据
+.workbuddy/

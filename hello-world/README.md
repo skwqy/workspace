@@ -1,4 +1,4 @@
-# hello-world —— Spring Boot 4.1.1 容器化样例工程（开发 → Dockerfile → 打包 → 部署全流程）
+# hello-world —— Spring Boot 4.2.0 容器化样例工程（开发 → Dockerfile → 打包 → 部署全流程）
 
 > **这个工程是什么**：一份可运行的**样例模板**。给新项目套用时，复制本目录 → 改三个标识符（见 §9 清单）→ 换业务代码，其余流程原样可用。
 >
@@ -12,7 +12,7 @@
 
 | 项 | 值 | 检查命令 |
 |---|---|---|
-| Spring Boot | **4.1.1**（parent 版本决定 Dockerfile 模板，见 §5.1） | 看 `pom.xml` |
+| Spring Boot | **4.2.0**（parent 版本决定 Dockerfile 模板，见 §5.1） | 看 `pom.xml` |
 | Java | 25（宿主机 JDK 25.0.1，容器基座 `eclipse-temurin:25-jre`） | `java -version` |
 | 构建 | Maven 3.9.x（已配阿里云镜像） | `mvn -version` |
 | 运行 | Docker Desktop（WSL2 引擎，托盘鲸鱼变绿） | `docker version` 出 Client+Server 两段 |
@@ -42,7 +42,7 @@ hello-world\
 <parent>
     <groupId>org.springframework.boot</groupId>
     <artifactId>spring-boot-starter-parent</artifactId>
-    <version>4.1.1</version>          <!-- ≥3.3 用本 README 的 Dockerfile；≤3.2 见 §5.1 末尾 -->
+    <version>4.2.0</version>          <!-- ≥3.3 用本 README 的 Dockerfile；≤3.2 见 §5.1 末尾 -->
     <relativePath/>
 </parent>
 
@@ -86,7 +86,7 @@ public class HelloWorldApplication {
     public String hello() throws Exception {
         // hostname 能看出代码跑在哪个容器里（容器内是随机容器 ID）
         String host = InetAddress.getLocalHost().getHostName();
-        return "Hello, World!  (Spring Boot 4.1.1 | host=" + host + " | " + LocalDateTime.now() + ")";
+        return "Hello, World!  (Spring Boot 4.2.0 | host=" + host + " | " + LocalDateTime.now() + ")";
     }
 }
 ```

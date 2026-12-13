@@ -1,9 +1,9 @@
-# hello-observability —— Spring Boot 4.1.1 观测体系落地样例
+# hello-observability —— Spring Boot 4.2.0 观测体系落地样例
 
 > 一个可跑的工程，把下面这套观测体系从"设计图"变成"能验证的事实"：
 >
 > **指标** Micrometer API + 注解 → Prometheus 文本端点 → 外界每 15s pull 一次
-> **链路** opentelemetry-javaagent 自动注入 → OTLP gRPC → otel-collector → Jaeger
+> **链路** OTel SDK（spring-boot-starter-opentelemetry，进程内）→ OTLP gRPC → otel-collector → Jaeger
 > **日志** SLF4J + Logback → JSON 文件 → Filebeat → Kafka → Logstash → Elasticsearch → Kibana
 
 ---
@@ -17,7 +17,7 @@
 | 这套体系为什么这么分层，各组件边界在哪 | [一、总览](#一总览) |
 | 指标怎么埋、怎么命名、怎么不被基数拖死 | [二、指标](#二指标micrometer--prometheus-pull-模型) |
 | **默认就有哪些指标（JVM/Tomcat/连接池…），分别什么意思** | [2.6 默认指标清单](#26-默认指标清单一行埋点不写boot-给了你什么) |
-| agent 到底改了什么，span 长什么样 | [三、链路](#三链路otel-agent--collector--jaeger) |
+| SDK 方案的链路怎么接，span 从哪来 | [三、链路](#三链路otel-sdk--collector--jaeger) |
 | 日志为什么绕一大圈，Kafka 在图里干什么 | [四、日志](#四日志logback--filebeat--kafka--logstash--es--kibana) |
 | 三个面板怎么串起来排查一次故障 | [五、关联](#五三支柱关联从"指标报警"到"那一行日志") |
 | 照着做，一条命令跑起来 | [七、启动与验证](#七启动与验证) |
@@ -52,23 +52,26 @@
 
 1. **指标用 pull，不用 OTLP push。** 应用只需暴露一个 `/actuator/prometheus`，谁想看谁来抓。
    pull 模型自带"目标存活探测"语义（抓不到就是挂了），也让采集频率成为**消费方的配置**而不是应用的负担。
-2. **链路用 javaagent，不引 SDK。** 业务代码里没有一行 `TracerProvider` 初始化，
-   HTTP/Tomcat/JDBC/Redis 这些框架级 span 全部由字节码注入产生；业务只补"值得补"的语义 span。
+2. **链路用 OTel SDK（Boot starter），不挂 javaagent。** `spring-boot-starter-opentelemetry`
+   在进程内装配整套 SDK（Resource/采样器/OTLP exporter 全部由 Boot 自动配置），
+   HTTP server span 由 Boot 的 Observation 体系桥接产生；业务只补"值得补"的语义 span。
+   （2026-12 从 javaagent 方案迁移而来，迁移动机与过程见 §三 与 §10.5。）
 3. **日志不走 OTLP，走 Filebeat 旁路。** 日志量大、格式杂、要全文检索，
    用 ES 生态最省事；而且**即使链路后端全挂，日志文件照样落盘**——这是排障的下限保障。
 
-**两种方向并存的关键**：`OTEL_METRICS_EXPORTER=none`、`OTEL_LOGS_EXPORTER=none` 把 agent 的指标/日志出口
-彻底关掉，保证"一份数据只有一个来源、一个口径"。这是最容易忽略、也最容易出事的一行配置。
+**两种方向并存的关键**：`OTEL_METRICS_EXPORTER=none`、`OTEL_LOGS_EXPORTER=none` 把 OTLP 的指标/日志出口
+彻底关掉（Boot 会把这两个环境变量映射成对应开关；application.yml 里还做了双保险关死），
+保证"一份数据只有一个来源、一个口径"。这是最容易忽略、也最容易出事的一行配置。
 
 ### 1.3 全景图
 
 ```mermaid
 flowchart LR
-    subgraph APP["应用进程（Java 25 / Boot 4.1.1）"]
+    subgraph APP["应用进程（Java 25 / Boot 4.2.0）"]
         direction TB
         M["Micrometer<br/>@Observed/@Timed/<br/>MeterRegistry"]
         L["SLF4J + Logback<br/>JSON + MDC"]
-        A["OTel javaagent<br/>字节码注入"]
+        A["OTel SDK<br/>starter-opentelemetry"]
     end
 
     subgraph PULL["pull 通道（15s）"]
@@ -102,7 +105,7 @@ ASCII 版（不方便渲染 mermaid 时）：
                 ┌──────────────────────── 应用进程 ────────────────────────┐
    HTTP 请求 ──► │ Tomcat ─► Controller ─► Service ─► 手工 span/指标/日志    │
                 │   ▲           ▲            ▲                            │
-                │   │ agent 注入 │ @Observed  │ @WithSpan                  │
+                │   │ Observation │ @Observed  │ 手工 Tracer                │
                 └───┼───────────┼────────────┼────────────────────────────┘
                     │           │            │
         ┌───────────┘           │            └──────────────┐
@@ -122,7 +125,7 @@ ASCII 版（不方便渲染 mermaid 时）：
 |---|---|---|---|
 | Micrometer | 把观测值转成 Meter | 不负责推送、不负责存储 | 指标缺，业务正常 |
 | Prometheus | 定时抓取 + 短期存储 + 查询 | 不做日志、不做链路 | 指标断档，业务正常 |
-| OTel agent | 自动注入 span + 传播上下文 + 导出 | 不碰指标、不碰日志（本工程已关） | 链路缺失，业务正常 |
+| OTel SDK | HTTP server span（Observation 桥接）+ 手工/注解 span 的导出 | 不碰指标、不碰日志（本工程已关） | 链路缺失，业务正常 |
 | otel-collector | 统一接收/处理/转发遥测数据 | 不是存储，重启即丢队列 | 链路断，业务正常 |
 | Jaeger | 链路存储 + 检索 UI | 不做指标聚合 | 链路查不了 |
 | Filebeat | 采集 + 搬运日志 | 不做解析富化（留给 Logstash） | 日志进不了 Kafka，但文件还在磁盘 |
@@ -139,16 +142,16 @@ ASCII 版（不方便渲染 mermaid 时）：
 | 组件 | 版本 | 说明 |
 |---|---|---|
 | JDK | 25.0.1 LTS | Boot 4 基线 Java 17，生产推荐 21/25 |
-| Spring Boot | 4.1.1 | parent 固定版本 |
-| Tomcat | 11.0.24 | Boot 4 自带 |
-| Micrometer | 1.17.1 | 由 Boot BOM 管理 |
-| Logback | 1.5.38 | 由 Boot BOM 管理 |
+| Spring Boot | 4.2.0 | parent 固定版本 |
+| Tomcat | 11.0.x | Boot 4.2 自带 |
+| Micrometer | 1.8.0 | 由 Boot BOM 管理 |
+| Logback | 1.5.x | 由 Boot BOM 管理 |
 | logstash-logback-encoder | 8.1 | JSON 编码 |
-| opentelemetry-javaagent | 2.33.1 | 独立进程外挂，与 pom 无关 |
-| opentelemetry-api | 1.67.0 | 仅编译期；运行时被 agent 接管 |
+| OpenTelemetry SDK | 1.68.0 | 由 Boot BOM 管理（spring-boot-starter-opentelemetry 带入） |
+| micrometer-tracing-bridge-otel | 1.8.0 | Observation → OTel 桥，starter 带入 |
 | Prometheus Java client | 1.7.0 | micrometer-registry-prometheus 传递依赖 |
 | Prometheus Server | v3.0.1 | 容器镜像 |
-| otel-collector-contrib | 0.115.0 | 容器镜像 |
+| otel-collector-contrib | 0.167.0 | 容器镜像（ghcr.io；Docker Hub 的 otel/* 已停止发布，0.115.0 拉不到） |
 | Jaeger | 2.1.0 | v2，原生收 OTLP |
 | Kafka | 4.0.0 | KRaft 单节点 |
 | Elasticsearch / Logstash / Kibana / Filebeat | 8.15.3 | 四件套版本必须一致 |
@@ -175,17 +178,16 @@ D:\code\workspace\
 │   │   ├── config\TelemetryConfig.java           @Observed 切面 + OTel Tracer 装配
 │   │   ├── config\PrometheusExemplarConfig.java  exemplar：指标→trace 的桥
 │   │   ├── metrics\BusinessMetrics.java          业务指标（Counter/Gauge/Summary）
-│   │   ├── service\OrderService.java             @Observed + @WithSpan + 手工 span
-│   │   ├── service\RiskService.java              @WithSpan + @Timed 共存
+│   │   ├── service\OrderService.java             @Observed（指标+span 双产）+ 手工 span
+│   │   ├── service\RiskService.java              手工 span + @Timed 共存
 │   │   ├── web\GlobalExceptionHandler.java       异常 → 三支柱
 │   │   └── log\Traces.java                       traceId 回吐到响应
 │   ├── src\main\resources\
-│   │   ├── application.yml                       指标配置（直方图/SLO/公共标签）
+│   │   ├── application.yml                       指标配置 + 链路配置（management.opentelemetry.*）
 │   │   └── logback-spring.xml                    JSON 落地 + MDC
-│   ├── otel-agent\opentelemetry-javaagent.jar    由脚本下载，不入库
-│   ├── scripts\{fetch-otel-agent,run-local,demo-traffic}.sh
+│   ├── scripts\{run-local,demo-traffic}.sh
 │   ├── postman\hello-observability.postman_collection.json
-│   └── Dockerfile                                多阶段 + agent
+│   └── Dockerfile                                多阶段（无 agent，SDK 在 fat jar 里）
 └── docker-stacks\obs-stack\        ← 后端全家桶
     ├── compose.yaml
     ├── otel-collector\config.yaml
@@ -199,7 +201,7 @@ D:\code\workspace\
 ```mermaid
 flowchart LR
     A[一、总览<br/>为什么这么分] --> B[二、指标<br/>pull 模型 + 默认清单]
-    A --> C[三、链路<br/>agent 注入]
+    A --> C[三、链路<br/>OTel SDK]
     A --> D[四、日志<br/>旁路管道]
     B --> E[五、关联<br/>exemplar + trace_id]
     C --> E
@@ -370,7 +372,7 @@ order_place_seconds_bucket{...le="0.223696211"} 1 # {span_id="239ecb3209464949",
 
 ### 2.6 默认指标清单：一行埋点不写，Boot 给了你什么
 
-先把结论摆出来。本工程（Boot 4.1.1 / Micrometer 1.17.1 / JDK 25 / 虚拟线程开启）启动、打了几笔流量后抓一次：
+先把结论摆出来。本工程（Boot 4.2.0 / Micrometer 1.8.0 / JDK 25 / 虚拟线程开启）启动、打了几笔流量后抓一次：
 
 ```bash
 curl -s localhost:8080/actuator/prometheus | grep -vc '^#'        # 603  → 序列数
@@ -643,89 +645,127 @@ curl -s localhost:8080/actuator/prometheus | grep -v '^#' | sed 's/{.*//' | sort
 
 ---
 
-## 三、链路：OTel Agent → Collector → Jaeger
+## 三、链路：OTel SDK → Collector → Jaeger
 
-### 3.1 为什么用 javaagent，而不是引 SDK
+### 3.1 为什么从 javaagent 迁到 SDK（2026-12 迁移记录）
 
-| | javaagent（本工程） | Spring Boot Starter + OTel SDK |
+本工程最初用 opentelemetry-javaagent（字节码注入）方案，Boot 4.2 上迁移为
+`spring-boot-starter-opentelemetry`（SDK 方案）。两个方案的真实取舍：
+
+| | javaagent（原方案） | OTel SDK + Boot starter（现方案） |
 |---|---|---|
-| 接入成本 | 加一个 `-javaagent` 参数 | 改 pom + 配置，通常还要引 `spring-boot-starter-opentelemetry` |
-| 框架覆盖 | 100+ 库自动埋点（Tomcat/JDBC/Redis/Kafka/Netty…） | 只覆盖 Boot 集成的那几个 |
-| 代码侵入 | 零 | 需要感知 SDK 初始化 |
-| 可摘除性 | 去掉参数即恢复"裸奔" | 要去依赖、去配置 |
-| 定制能力 | 弱于 SDK（但够用） | 强 |
+| 接入成本 | 一个 `-javaagent` 参数 + 外挂 jar 分发 | 改 pom 加 starter，配置进 application.yml |
+| 框架覆盖 | 100+ 库自动埋点（JDBC/Redis/Kafka/Netty…） | HTTP server/client 等由 Boot Observation 覆盖，其余要手写 |
+| 埋点模型 | 指标（Micrometer）与链路（OTel API）**两套独立上下文** | **同一个 Observation 上下文**：`@Observed` 一次埋点同时产出 Timer 和 Span |
+| 注解可维护性 | `@WithSpan` 依赖 agent 织入，摘掉 agent 就静默失效 | 没有 agent 依赖，但方法级 span 要手工写或用 `@Observed` |
+| 可控性 | 受 agent 装配规则约束 | 完整 SDK，可定制 sampler/processor/exporter |
+| 版本耦合 | agent 版本与 SDK API 版本要人肉对齐 | Boot BOM 统一管理（4.2.0 → OTel 1.68.0） |
 
-**关键认知**：agent 不是"监控 SDK"，而是一个**运行时改写字节码的 JVM 插件**。
-它在 `premain` 阶段用 ByteBuddy 把 `HttpServlet#service`、`SocketChannel#write` 这些方法包一层，
-所以本工程里 `POST /api/orders` 那个 SERVER span，**业务代码一行都没写**：
+**迁移动机**（详见 §10.5 评审）：两套埋点源靠人工对齐的结构性缺陷 ——
+`order.query` 只有 `@Timed` 没有 span、双注解双写漂移 —— 在 SDK 方案下被
+"一次 Observation 埋点双产物"从根上消掉。
 
+**迁移中踩掉的坑**：`@WithSpan` / `@SpanAttribute`（`opentelemetry-instrumentation-annotations`）
+只被 agent 的 annotations 插桩消费。纯 SDK 路径下这两个注解**编译通过、启动正常、但完全不织入**
+—— Jaeger 里会静默少掉方法级 span。本工程已把它们全部替换为手工 span 或 `@Observed`。
+
+**关键认知**：SDK 方案下没有"魔法"，`POST /api/orders` 的 SERVER span 来自
+Boot 对 Tomcat 请求的 Observation 自动埋点，经 micrometer-tracing-bridge-otel 桥成 OTel span；
+业务代码仍然一行没写，但桥接的收益是它和 `@Observed`/`@Timed` 共享同一上下文。
+
+### 3.2 接入方式：一个 starter，Boot 全自动装配
+
+pom 里只有一个依赖（版本由 Boot BOM 管理，不自引 opentelemetry-bom）：
+
+```xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-opentelemetry</artifactId>
+</dependency>
 ```
-'POST /api/orders' : 972674aa7324d0e0c689731e234b7d68 4c64a2e838dfaac4 SERVER
-  [tracer: io.opentelemetry.tomcat-10.0:2.33.1-alpha]
-  AttributesMap{data={http.response.status_code=201, http.route=/api/orders, http.request.method=POST,
-    url.path=/api/orders, server.port=18080, user_agent.original=curl/8.21.0, ...}}
-```
 
-### 3.2 挂载方式：一个参数，两种写法
+它带进来的是"全家桶"：`micrometer-tracing-bridge-otel`（Observation→OTel 桥）、
+`opentelemetry-sdk` + `opentelemetry-exporter-otlp`（SDK 与导出器）、`micrometer-registry-otlp`。
+Boot 自动装配 `OpenTelemetrySdk` bean：Resource（`service.name` 取 `spring.application.name`）、
+采样器、BSP 队列、OTLP exporter 全部就位 —— 业务代码从 bean 里拿 `OpenTelemetry`/`Tracer` 直接埋点。
 
-```bash
-# 本机（scripts/run-local.sh）
-java -javaagent:otel-agent/opentelemetry-javaagent.jar -jar app.jar
-```
+配置有两个入口，**环境变量优先于 application.yml**（Boot 的 EnvironmentPostProcessor
+把标准 `OTEL_*` 变量映射成 `management.opentelemetry.*` 属性，addFirst 抢占）：
 
-```dockerfile
-# 容器（Dockerfile）——放在 JAVA_TOOL_OPTIONS 里，好处是"命令行零改动"
-ENV JAVA_TOOL_OPTIONS="... -javaagent:/opt/otel/opentelemetry-javaagent.jar"
-ENTRYPOINT ["java", "-jar", "application.jar"]
-```
-
-配置全部走环境变量（`OTEL_*`），因此**同一份镜像能通过环境变量切换环境**，不需要重新打包：
-
-| 变量 | 值 | 作用 |
+| 变量 | 值 | 映射到 |
 |---|---|---|
-| `OTEL_SERVICE_NAME` | `hello-observability` | Jaeger 里的服务名 |
-| `OTEL_RESOURCE_ATTRIBUTES` | `deployment.environment=local,service.version=0.0.1` | 资源属性，进每条 span |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://otel-collector:4317` | 出口 |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | 需求指定的 gRPC |
-| `OTEL_TRACES_EXPORTER` | `otlp` | 链路用 OTLP |
-| `OTEL_METRICS_EXPORTER` | **`none`** | 指标不走 OTLP（走 Prometheus） |
-| `OTEL_LOGS_EXPORTER` | **`none`** | 日志不走 OTLP（走 Filebeat） |
-| `OTEL_INSTRUMENTATION_LOGBACK_APPENDER_ENABLED` | `false` | 禁止 agent 抓日志，否则一份日志两个通道 |
-| `OTEL_INSTRUMENTATION_LOGBACK_MDC_ADD_BAGGAGE` | `true` | 把 baggage 也注入 MDC |
-| `OTEL_TRACES_SAMPLER` | `parentbased_traceidratio` | 采样策略 |
-| `OTEL_TRACES_SAMPLER_ARG` | `1.0` | demo 全采；生产 0.01~0.1 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://otel-collector:4317` | `management.opentelemetry.tracing.export.otlp.endpoint` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `...otlp.transport`（Boot 默认 `http/protobuf`） |
+| `OTEL_TRACES_EXPORTER` | `otlp` | `management.tracing.export.otlp.enabled` |
+| `OTEL_METRICS_EXPORTER` | **`none`** | `management.otlp.metrics.export.enabled=false`（指标走 Prometheus） |
+| `OTEL_LOGS_EXPORTER` | **`none`** | `management.logging.export.otlp.enabled=false`（日志走 Filebeat） |
+| `OTEL_TRACES_SAMPLER` | `parentbased_traceidratio` | `management.opentelemetry.tracing.sampler` |
+| `OTEL_TRACES_SAMPLER_ARG` | `1.0` | `management.tracing.sampling.probability` |
+| `OTEL_PROPAGATORS` | `tracecontext,baggage` | `management.tracing.propagation.type` |
+
+`OTEL_SERVICE_NAME` / `OTEL_RESOURCE_ATTRIBUTES` 不再需要：Boot 自动用
+`spring.application.name` 贡献 `service.name`、`spring.application.group` 贡献 `service.namespace`，
+额外资源属性用 `management.opentelemetry.resource-attributes` 配置。
+
+application.yml 里的兜底与双保险（裸跑 `java -jar` 不带环境变量时生效）：
+
+```yaml
+management:
+  tracing:
+    sampling:
+      probability: 1.0          # Boot 默认 0.1！不调它，本地 90% 的 trace 会"凭空消失"
+    mdc:
+      trace-id-key: trace_id    # 保持与 logback/Logstash/Kibana 字段名兼容（默认是 traceId）
+      span-id-key: span_id
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4317}
+          transport: grpc
+          timeout: 5s
+  # 纪律：一份数据一个通道。starter 自带 OTLP metrics/logging 推送，裸跑时会默认开启
+  otlp.metrics.export.enabled: false
+  logging.export.otlp.enabled: false
+```
+
+> ⚠️ 原方案里的 `OTEL_INSTRUMENTATION_LOGBACK_*` 两个 agent 专属变量已随 agent 一起移除；
+> MDC 注入现在由 Micrometer Tracing 的日志关联机制负责（见 §四）。
 
 ### 3.3 一条链路的真实结构
 
-`POST /api/orders` 触发的 span 树（用 `OTEL_TRACES_EXPORTER=logging` 实测导出）：
+`POST /api/orders` 触发的 span 树（Jaeger 实测）：
 
 ```
-POST /api/orders                      SERVER   [tomcat 自动注入]        ← 根，traceId 972674aa…
-└── order.place                       INTERNAL [@WithSpan]             ← 业务语义 span
-    ├── risk.check                    INTERNAL [@WithSpan]             ← 风控
-    └── inventory.reserve             INTERNAL [手工 Tracer]            ← 带属性 + 事件
-        └── quote.calc                INTERNAL [@WithSpan]             ← 询价
+http post /api/orders                 SERVER   [Boot Observation 自动埋点]  ← 根，traceId c37bddc7…
+└── place-order                       INTERNAL [@Observed 桥接]            ← 指标名 order.place
+    ├── risk.check                    INTERNAL [手工 Tracer]               ← 风控
+    └── inventory.reserve             INTERNAL [手工 Tracer]               ← 带属性 + 事件
+        └── quote.calc                INTERNAL [手工 Tracer]               ← 询价
 ```
 
-对应的导出片段（属性是真的）：
+对应的属性片段：
 
 ```
-'risk.check'        AttributesMap{order.sku=A-100, order.qty=2, code.namespace=com.example.obs.service.RiskService}
+'risk.check'        AttributesMap{order.sku=A-100, order.qty=2}
 'inventory.reserve' AttributesMap{inventory.sku=A-100, inventory.qty=2, inventory.warehouse=SH-01}
-'order.place'       AttributesMap{order.sku=A-100, order.qty=2, order.qty=2}
 ```
 
-#### 三种 span 的写法与适用场景
+注意和 agent 时代的差别：`order.place` 这个 span 现在是 **`@Observed` 的桥接产物**
+（span 名取 `contextualName=place-order`），它和 `order.place` Timer 是同一次埋点的两种产物 ——
+指标与链路不再可能出现"指标有、链路没有"的盲区。
 
-**(1) `@WithSpan`：一行代码换一个 span**
+#### 两种 span 的写法与适用场景
+
+**(1) `@Observed`：一行注解同时换一个 span + 一个 Timer（SDK 方案的首选）**
 
 ```java
-@WithSpan("risk.check")
-public Decision check(@SpanAttribute("order.sku") String sku, @SpanAttribute("order.qty") int qty) { ... }
+@Observed(name = "order.place", contextualName = "place-order")
+public OrderResult place(String sku, int qty) { ... }
 ```
 
-`@SpanAttribute` 只对**方法参数**生效；span 名建议用 `领域.动作`，别用会爆基数的值（如订单号）。
-agent 的 annotations 插桩会顺带加上 `code.namespace` / `code.function`，所以方法重命名后链路依然可读。
+span 名取 `contextualName`，指标名取 `name`。span 名建议用 `领域.动作`，
+别用会爆基数的值（如订单号）。前提是 `ObservedAspect` 已声明（§2.2）且 tracing 在 classpath。
 
 **(2) 手工 `Tracer.spanBuilder`：需要细粒度控制时**
 
@@ -745,11 +785,14 @@ try (Scope ignored = span.makeCurrent()) {          // ← 关键：makeCurrent
 }
 ```
 
-`makeCurrent()` 是整段代码的"上下文开关"：在这之后打的日志、发起的下游调用、调用的 `@WithSpan` 方法，
-都会挂到这个 span 下。**没有 `makeCurrent` 的 span 是孤儿。**
+`makeCurrent()` 是整段代码的"上下文开关"：在这之后打的日志、发起的下游调用、
+新起的方法级 span，都会挂到这个 span 下。**没有 `makeCurrent` 的 span 是孤儿。**
+手工 span 与 `@Observed` 的 Observation 共享同一个 OTel Context（bridge 的功劳），
+所以嵌套关系是自动的，不需要任何额外接线。
 
-**(3) 什么时候不需要 span**：每个 private 方法都加 `@WithSpan` 只会让链路变成噪音。
+**(3) 什么时候不需要 span**：每个 private 方法都建 span 只会让链路变成噪音。
 经验法则：**跨进程调用、跨组件边界、有明显耗时的业务步骤** 才值得一个 span。
+方法参数想进 span 属性，手工 `setAttribute(...)`（agent 时代的 `@SpanAttribute` 已废弃）。
 
 ### 3.4 跨线程：虚拟线程为什么必须 `Context.wrap`
 
@@ -775,13 +818,20 @@ executor.submit(Context.current().wrap(() -> quoteService.quote(sku)));
 
 ### 3.5 采样：为什么默认用 `parentbased_traceidratio`
 
+配置入口是 `management.tracing.sampling.probability`（或环境变量 `OTEL_TRACES_SAMPLER` +
+`OTEL_TRACES_SAMPLER_ARG`，Boot 自动映射），采样器类型用
+`management.opentelemetry.tracing.sampler`：
+
 | 策略 | 用途 |
 |---|---|
-| `always_on` | 本地开发 |
-| `parentbased_traceidratio` + `1.0` | **本工程默认**：全是父决定；根 span 按比例 |
-| `parentbased_traceidratio` + `0.05` | 生产常态：5% 采样，成本可控 |
-| `traceidratio` | 不支持父子一致，别混用 |
+| `always-on` | 本地开发 |
+| `parent-based-trace-id-ratio` + `1.0` | **本工程默认**：全是父决定；根 span 按比例 |
+| `parent-based-trace-id-ratio` + `0.05` | 生产常态：5% 采样，成本可控 |
+| `trace-id-ratio` | 不支持父子一致，别混用 |
 | tail sampling（collector 侧） | 想"全存错误、抽样成功"时用 |
+
+⚠️ **Boot 默认采样率是 0.1**（agent 时代的 `OTEL_TRACES_SAMPLER_ARG` 没有默认值一说，
+不设就是全采）—— 迁移后忘掉这条，本地验证时会看到"接口都通但 Jaeger 里十次缺九次"。
 
 `parentbased` 的意义：只要上游决定要采，下游**必须**跟着采，否则链路会断成两截。
 所以跨服务时，采样决策只能由根（通常是网关/前端）做一次。
@@ -805,23 +855,25 @@ processors:
 ### 3.7 验证
 
 ```bash
-# 1) 应用导出是否正常（不想起 Jaeger 时最快的验证方式）
-OTEL_TRACES_EXPORTER=logging bash scripts/run-local.sh
-#   控制台会出现 'span 名' : traceId spanId KIND 的行
-
-# 2) 起后端后，Jaeger 里查
+# 1) 起后端（collector + jaeger），Jaeger 里查
+bash docker-stacks/startup-all.sh
 open http://localhost:16686        # Windows: start http://localhost:16686
 #   Service 选 hello-observability → Find Traces
 #   想看错误：Tags 填 error=true
+
+# 2) 链路后端没起时也能跑：应用日志里只会出现
+#   "Failed to export ... spans" 的 WARN，业务不受影响 —— 这本身就是"三通道互不阻塞"的验收点
 
 # 3) collector 有没有收到（临时开 debug exporter）
 #   把 config.yaml 里 exporters.debug 取消注释，并加到 traces pipeline 的 exporters 列表
 ```
 
 > **本章小结**
-> - agent = 运行时字节码插件，框架级 span 零代码；业务只补语义 span。
-> - 一个 `-javaagent` + 一组 `OTEL_*` 环境变量，镜像与代码都不必为遥测改结构。
-> - 关掉 `OTEL_METRICS_EXPORTER` / `OTEL_LOGS_EXPORTER` 是**纪律**，不是优化项。
+> - SDK 方案下链路是进程内的：starter 装配 SDK，Boot 映射 `OTEL_*` 环境变量，无 agent、无字节码注入。
+> - `@Observed` 一次埋点双产物（Timer + Span），两套埋点源的问题从结构上消失。
+> - `@WithSpan`/`@SpanAttribute` 在纯 SDK 路径下静默失效 —— 迁移时必须清干净。
+> - Boot 默认采样率 0.1，必须显式调 1.0（本地）或按需定采样策略。
+> - 关掉 OTLP 的指标/日志出口是**纪律**，不是优化项。
 > - 手工 span 必须 `makeCurrent()` + `end()`；跨线程必须 `Context.wrap()`。
 > - collector 的价值是解耦与治理（限流、清洗、攒批、换后端），不是转发。
 
@@ -862,8 +914,11 @@ Logback ──写文件──► Filebeat ──► Kafka ──► Logstash ─
  "service":"hello-observability","env":"local","service_version":"0.0.1"}
 ```
 
-`trace_id` / `span_id` / `trace_flags` **不是业务代码打的**，是 agent 的 logback-mdc 插桩自动塞进 MDC 的。
-这就是"日志和链路天然对得上"的全部秘密 —— 一行代码都不用写。
+`trace_id` / `span_id` **不是业务代码打的**，是 Micrometer Tracing 的日志关联机制自动塞进 MDC 的
+（key 名在 `management.tracing.mdc.trace-id-key/span-id-key` 里配置，本工程保持 `trace_id`/`span_id`
+与下游管道兼容）。这就是"日志和链路天然对得上"的全部秘密 —— 一行代码都不用写。
+（agent 时代还多一个 `trace_flags` 字段；SDK 方案的 MDC 关联只写 traceId/spanId，该字段已消失，
+下游如果有依赖需要注意。）
 
 **(2) 时间字段叫 `log_timestamp` 而不是 `@timestamp`**，这是刻意的：
 
@@ -992,7 +1047,7 @@ curl -s -H 'Content-Type: application/json' "localhost:19200/app-logs-*/_search"
 
 > **本章小结**
 > - 日志链的价值不在"能查"，而在**每个环节都能独立失败、独立扩容**。
-> - 应用只做一件事：把 JSON 写到文件；MDC 里的 trace_id 由 agent 免费提供。
+> - 应用只做一件事：把 JSON 写到文件；MDC 里的 trace_id 由 Micrometer Tracing 免费提供。
 > - `log_timestamp`（应用时间）与 `@timestamp`（索引时间）分离，是两个故障场景的保险。
 > - Filebeat 只搬不算，Logstash 才做解析 —— 这样"改解析逻辑"不需要动采集端。
 
@@ -1005,7 +1060,7 @@ curl -s -H 'Content-Type: application/json' "localhost:19200/app-logs-*/_search"
 | 连接 | 方向 | 机制 | 可靠性 |
 |---|---|---|---|
 | **Exemplar** | 指标 → 链路 | Prometheus 样本上挂 `trace_id` | 自动、精确 |
-| **trace.id 字段** | 链路 → 日志 | agent 注入 MDC，随日志进 ES | 自动、精确 |
+| **trace.id 字段** | 链路 → 日志 | Micrometer Tracing 注入 MDC，随日志进 ES | 自动、精确 |
 | **traceId 响应头/体** | 用户 → 全部 | `Traces.traceId()` 回吐到响应 | 需前端配合透出 |
 
 ### 5.1 关联矩阵
@@ -1041,7 +1096,7 @@ Boot 4 的 `PrometheusMetricsExportAutoConfiguration` 会
 
 ### 5.3 trace.id 贯穿日志
 
-因为 MDC 是 agent 注入的，所以只要日志走 Logback，就自动带上。链路排障动作变成：
+因为 MDC 是 Micrometer Tracing 注入的，所以只要日志走 Logback，就自动带上。链路排障动作变成：
 
 ```
 Jaeger 里点开一条慢 span → 复制 traceId → Kibana 查 trace.id:"..." → 看到这条链路上的每一条日志
@@ -1083,9 +1138,9 @@ src/main/java/com/example/obs/
 ├── metrics/
 │   └── BusinessMetrics.java             Counter / Gauge / DistributionSummary
 ├── service/
-│   ├── OrderService.java                三类埋点同框（@Observed + @WithSpan + 手工 span）
-│   ├── RiskService.java                 @WithSpan + @Timed 共存
-│   ├── QuoteService.java                被虚拟线程并发调用
+│   ├── OrderService.java                @Observed（指标+span 双产）+ 手工 span
+│   ├── RiskService.java                 手工 span + @Timed 共存
+│   ├── QuoteService.java                被虚拟线程并发调用（手工 span）
 │   └── BusinessException.java           带 code 的业务异常
 ├── web/
 │   ├── OrderController.java             正常路径
@@ -1119,7 +1174,7 @@ Postman 集合：`postman/hello-observability.postman_collection.json`（10 个�
 - JDK 25、Maven 3.9+（本机 `D:\soft\jdk\jdk-25.0.1`、`D:\soft\apache-maven-3.9.16`）
 - Docker Desktop（WSL2 引擎）。**这套栈约需 4.5 GB 内存**，8 GB 的 WSL 建议先停掉 study-stack。
 
-### 7.1 第一步：只跑应用，先确认"秃机也能跑"
+### 7.1 第一步：只跑应用，先确认"后端全挂也能跑"
 
 ```bash
 cd /d/code/workspace/hello-observability
@@ -1130,8 +1185,12 @@ curl localhost:8080/actuator/health
 curl -X POST localhost:8080/api/orders -H 'Content-Type: application/json' -d '{"sku":"A-100","qty":2}'
 ```
 
-预期：返回 201，`traceId` 为空字符串。**这恰恰证明了可观测性代码不绑架业务** —— 没有 agent 时
-`GlobalOpenTelemetry.get()` 返回 no-op 实现，一切照常。
+预期：返回 201，**`traceId` 不为空**（SDK 就在进程里，span 照常创建），但日志里会出现
+`Failed to export ... spans` 的 WARN（collector 不在）。**这恰恰证明了三条通道互不阻塞** ——
+链路后端全挂，业务与指标、日志两个支柱照常工作。
+
+（对比 agent 时代的"裸奔验证"：那时摘掉 agent 返回的是空 traceId；SDK 方案下
+可观测性代码同样不绑架业务，只是空 traceId 这种形态不再出现了。）
 
 ### 7.2 第二步：起后端栈
 
@@ -1149,13 +1208,14 @@ bash /d/code/workspace/docker-stacks/startup-all.sh
 docker compose -f /d/code/workspace/docker-stacks/obs-stack/compose.yaml ps
 ```
 
-### 7.3 第三步：带 agent 启动应用
+### 7.3 第三步：启动应用（SDK 方案，无需任何额外参数）
 
 ```bash
 bash scripts/run-local.sh
 ```
 
-脚本会自动：下载 agent（阿里云镜像优先）→ 打包 → 设置全部 `OTEL_*` → `java -javaagent` 启动。
+脚本会自动：打包 → 设置全部 `OTEL_*`（Boot 自动映射）→ `java -jar` 启动。
+没有 agent jar、没有 `-javaagent` 参数 —— 链路能力在 fat jar 里，随应用一起走。
 
 ### 7.4 第四步：造流量并验证三块面板
 
@@ -1205,7 +1265,7 @@ docker compose --profile app up -d --build
 |---|---|---|
 | `'dependencies.dependency.version' for spring-boot-starter-aop is missing` | Boot 4 改名为 `spring-boot-starter-aspectj` | 换 artifactId |
 | `@Observed` 完全没效果，指标里没有 `method_timed_seconds` | 默认不装配 `ObservedAspect` | 显式声明 bean 或开 `management.observations.annotations.enabled=true` |
-| `@WithSpan` 不产生 span | 缺 `opentelemetry-instrumentation-annotations`，或 agent 的 annotations 插桩被关 | 加依赖；确认 `otel.instrumentation.annotations.enabled` 未关闭 |
+| `@WithSpan` 不产生 span（SDK 方案下） | `@WithSpan`/`@SpanAttribute` 只被 javaagent 的注解插桩消费，纯 SDK 路径不织入 | 迁移后改手工 span 或 `@Observed`（本工程已全部替换，见 §3.1） |
 | `TestRestTemplate` 找不到 | Boot 4 把测试支撑类拆了模块 | 用 JDK `HttpClient` 或补对应模块 |
 
 ### 8.2 指标相关
@@ -1225,9 +1285,10 @@ docker compose --profile app up -d --build
 
 | 现象 | 原因 | 解法 |
 |---|---|---|
-| Jaeger 里一条 trace 都没有 | agent 没挂上，或 `OTEL_TRACES_EXPORTER=none` | 看启动日志第一行 `opentelemetry-javaagent ...`；`OTEL_TRACES_EXPORTER=logging` 先验证 |
+| Jaeger 里一条 trace 都没有 | starter 没引上 / tracing export 被关 / endpoint 不对 | 确认 `spring-boot-starter-opentelemetry` 在 pom；看 `management.tracing.export.otlp.enabled`；本地先验 `management.opentelemetry.tracing.export.otlp.endpoint` 可达 |
+| 接口都通但 Jaeger 十次缺九次 | 忘了 Boot 默认采样率是 **0.1** | `management.tracing.sampling.probability=1.0`（本工程 yml 已显式配置） |
 | 链路断在异步任务 | 新线程没有携带 Context | `Context.current().wrap(...)` |
-| 日志有 trace_id 但 Jaeger 查不到 | 采样率不是 1.0，或上报失败 | 本地设 `OTEL_TRACES_SAMPLER_ARG=1.0`；看应用日志里的 exporter 报错 |
+| 日志有 trace_id 但 Jaeger 查不到 | 采样率不是 1.0，或上报失败 | `management.tracing.sampling.probability=1.0`；看应用日志里的 exporter 报错 |
 | collector 起来了但 Jaeger 空 | pipeline 没接上 exporter，或 Jaeger endpoint 写错 | 临时开 `debug` exporter 看有没有数据进 collector |
 | 虚拟线程 span 的 `thread.name` 为空 | 虚拟线程默认无名 | `Thread.ofVirtual().name("x-",0)` |
 
@@ -1257,7 +1318,7 @@ docker compose --profile app up -d --build
 | P1 | 负载与高可用 | 单节点 → Kafka 3 broker、ES 3 节点、Jaeger 换持久化后端（Cassandra/ClickHouse） |
 | P1 | 指标基数治理 | 人工约束 → 采集侧 `metric_relabel_configs` 丢弃高基数标签 |
 | P2 | 日志脱敏 | 仅 trace 层清洗 → Logstash 里对手机号/身份证做 `gsub` 掩码（见 `hello-trace` 的 Marker 实践） |
-| P2 | agent 升级策略 | 手工 → 镜像构建期固定版本 + 灰度发布 |
+| P2 | collector 镜像升级策略 | 手工（Docker Hub 的 otel/* 已停止发布，旧 tag 会被清）→ 跟随 ghcr.io 官方发行版节奏定期升级 + 灰度 |
 | P2 | Grafana | 无（用 Prometheus 自带 UI）→ 导入 JVM/HTTP/业务三个看板 |
 | P3 | 日志归档 | 无 → Kafka 再加一个消费者，落对象存储（S3/MinIO）做冷备 |
 
@@ -1283,16 +1344,18 @@ docker compose --profile app up -d --build
 | 可运维性 | 5 / 10 | collector 自身不可观测；Jaeger 内存存储；ES 无 ILM；零告警规则 |
 | 可验证性 | 4 / 10 | 观测行为没有任何测试；配置注释被当成事实（exemplar 那条从未被验证过） |
 
-**S1｜两套埋点源，靠人工保持一致。**
+**S1｜两套埋点源，靠人工保持一致。（已通过 SDK 迁移结构性解决）**
 
-指标走 Micrometer（`@Observed`/`@Timed`/手写 Meter），链路走 OTel（agent + `@WithSpan`/手写 Tracer）。
-同一段逻辑写两遍注解，两者之间没有任何编译期或运行期约束。实测后果非常直接：
+指标走 Micrometer（`@Observed`/`@Timed`/手写 Meter），链路走 OTel。**迁移前**（javaagent 方案）两套埋点
+互相独立，没有任何编译期或运行期约束，实测后果非常直接：
 
 - `order.query` 只有 `@Timed`，**Jaeger 里没有对应 span** —— 查单慢了，链路里看不到慢在哪个方法；
 - `@Timed(percentiles=…)` 在 Micrometer 1.13+ 上被**静默忽略**（同一指标族里 histogram 与 quantile 不能共存，Micrometer 优先 histogram），配了等于没配；
 - `@Timed`/`@Counted` 的切面曾被 `management.observations.annotations.enabled=false` 连带关掉，**整族指标消失且没有任何报错**（§8.2 记录的那次）。
 
-这不是"某个参数配错了"，而是"两套机制各自演进、靠人对齐"的必然产物。注解越多，漏掉的概率越接近 1。
+**迁移后**（spring-boot-starter-opentelemetry）：`@Observed` 一次埋点同时产出 Timer 与 Span，
+两套机制共享同一个 Observation 上下文，"指标有、链路没有"的盲区只剩"只写了 `@Timed` 没 `@Observed`"的方法
+（如 `order.query`，见 D04 —— 这条仍然成立）。`@Timed(percentiles)` 静默失效是 Micrometer 规范行为，与迁移无关。
 
 **S2｜可观测性与可用性反向耦合。**
 
@@ -1319,7 +1382,7 @@ Prometheus 里没有 `rule_files`，没有 Grafana，没有 SLO 定义。三块�
 | D01 | P0 | 安全 | Actuator 与业务同端口，且暴露 `loggers`/`metrics` | `application.yml:35`；`show-details: always`（:38） | 任何能访问业务端口的人可 POST `/actuator/loggers` 把 root 调到 DEBUG，打爆磁盘（低成本 DoS），健康详情外泄内部拓扑 |
 | D02 | P0 | 可用性 | 日志反压可阻塞业务线程 | `logback-spring.xml:70-72`（`neverBlock=false`、`discardingThreshold=0`） | 日志后端故障 → 应用延迟升高 → 雪崩；见 S2 |
 | D03 | P0 | 正确性 | `@Timed(percentiles=…)` 无效，`histogram=true` 却带来 69 个桶/组合 | 实测：`quantile=` 序列 **0 条**；`risk_check_seconds_bucket` **69 条**（`RiskService:23`、`OrderService:93`） | 想要的分位数没拿到，却付了约 70 倍序列成本；看板上"P99"永远查不出来 |
-| D04 | P1 | 一致性 | 双埋点源；`order.query` 只有指标没有 span | `OrderService:59-60`（双注解）、`:93`（仅 `@Timed`） | 链路盲区；改一个漏一个，且无编译期提示（见 S1） |
+| D04 | P1 | 一致性 | ~~双埋点源~~（迁移后已消除双注解双写）；`order.query` 仍只有指标没有 span | `OrderService:93`（仅 `@Timed`） | 链路盲区仍在这一处；改成 `@Observed` 即可修复（见 S1 迁移记录） |
 | D05 | P1 | 基数 | HTTP 直方图 58 桶/组合；`http_server_requests_active` 122 条/组合 | 实测：524 条序列 / 60 族，仅 5 个接口（active 122、order_ 122、risk_ 72、quote_ 72、http 61、jvm 54） | 按 50 接口折算约 3 万序列，其中 `..._active` 一项就占 1.8 万；Prometheus 内存、查询、抓取体积线性上涨 |
 | D06 | P1 | 语义 | 同一概念两个属性名：手工 span 用 `inventory.sku`，注解用 `order.sku` | `OrderService:37` vs `:61` | Jaeger 按属性过滤会漏掉一半 span；跨团队无法约定查询口径 |
 | D07 | P1 | 指标设计 | 失败计数双写；命名时态不一致；`inflight` 用 Gauge | `BusinessMetrics:42`、`:74`、`:61` | `order_failed_total` 与 `order_failed_by_reason_total` 口径会漂移；Gauge 拿不到"卡了多久" |
@@ -1418,15 +1481,17 @@ flowchart LR
 2. **日志不再绕 4 跳**，应用只写 stdout，Collector 直接进 ES（Kafka 在需要 fan-out/回放时再加）；
 3. **Grafana 作为唯一入口**，三支柱在同一个界面里互相跳转，而不是三个 UI 各看各的。
 
-### 10.5 核心改动：单一埋点源怎么做
+### 10.5 核心改动：单一埋点源怎么做（✅ 2026-12 已落地）
 
-Boot 4 恰好把这件事做成了"加一个 starter"：`spring-boot-starter-opentelemetry` 里已经包含了
-`micrometer-tracing-bridge-otel` + `opentelemetry-exporter-otlp` + `micrometer-registry-otlp`（我拉了 4.1.1 的 POM 确认过），
-也就是说**不需要 javaagent 也能拿到 OTel 的 span 能力**，而且它和 Micrometer 是同一套 Observation 模型。
+这一节当初写的是"如果重来的设计建议"，**现在已经实际执行**：工程从 javaagent 迁到
+`spring-boot-starter-opentelemetry`（Boot 4.2.0），starter 里包含
+`micrometer-tracing-bridge-otel` + `opentelemetry-exporter-otlp` + `micrometer-registry-otlp`，
+**不需要 javaagent 就有 OTel 的 span 能力**，而且和 Micrometer 是同一套 Observation 模型。
+迁移实录与对比见 §3.1。
 
-#### 10.5.1 两种路线的取舍
+#### 10.5.1 两种路线的取舍（决策依据，保留备查）
 
-| 维度 | 现状：javaagent 优先 | 备选：Observation 优先（推荐给新工程） |
+| 维度 | javaagent 优先 | Observation/SDK 优先（本工程现方案） |
 |---|---|---|
 | 代码侵入 | 零（框架 span 全自动） | 一个注解 / 一行 API |
 | 框架与三方库覆盖 | **强**：JDBC、Redis、HTTP client、MQ 全有 | 中：Spring 生态由 Boot 自动配置覆盖，三方客户端要手写 |
@@ -1437,9 +1502,18 @@ Boot 4 恰好把这件事做成了"加一个 starter"：`spring-boot-starter-ope
 | 存量系统接入 | **零成本**（多服务、多语言栈首选） | 要改代码，适合新工程或核心服务 |
 | exemplar | 需要手写 `SpanContext` 桥（本工程 §5.2） | 内置，`management.tracing.exemplars.include` 默认 `sampled-traces` |
 
-**决策规则**（我在实际项目里用的）：新工程、服务数少于 10、以 Spring 生态为主 → Observation 优先；存量几十个服务、大量三方客户端、跨语言 → 继续用 agent，但必须补一条规约：**同一方法只允许一种埋点注解**，指标和 span 用同一个名字，评审时对照检查。
+**决策规则**（我在实际项目里用的）：新工程、服务数少于 10、以 Spring 生态为主 → Observation/SDK 优先；
+存量几十个服务、大量三方客户端、跨语言 → 继续用 agent，但必须补一条规约：**同一方法只允许一种埋点注解**，
+指标和 span 用同一个名字，评审时对照检查。本工程按"新工程"一侧执行了迁移。
 
-#### 10.5.2 落地配置（属性名已在 4.1.1 的 `configuration-metadata` 里核对）
+#### 10.5.2 落地配置（属性名已在 4.2.0 的 `configuration-metadata` 里核对）
+
+实际生效的配置见 `application.yml`（§3.2 摘录），要点与本节建议的差异：
+
+- 采样率本地取 `1.0`（演示全采），生产应改回 `0.1` 并配 tail sampling；
+- `endpoint` 走环境变量 `OTEL_EXPORTER_OTLP_ENDPOINT`（Boot 的 `OTEL_*` 自动映射，优先级高于 yml）；
+- `management.otlp.metrics.export.enabled=false` 与 `management.logging.export.otlp.enabled=false`
+  两个旁门已显式关死。
 
 ```yaml
 management:
@@ -1449,40 +1523,35 @@ management:
         enabled: false            # 指标仍走 Prometheus pull，不重复上报 OTLP
   tracing:
     sampling:
-      probability: 0.1            # head 采样 10%，错误链路交给 collector 的 tail sampling 兜
-    exemplars:
-      include: sampled-traces     # 默认值，写出来是为了让人知道有这回事
+      probability: 1.0            # 本地演示；生产 0.1 + collector tail sampling
   opentelemetry:
-    resource-attributes:
-      service.namespace: hello
-      deployment.environment: ${APP_ENV:local}
     tracing:
       export:
         otlp:
-          endpoint: http://otel-collector:4317
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4317}
+          transport: grpc         # Boot 默认 http/protobuf，这里对齐 collector 的 gRPC 口
 ```
 
-两个 Boot 4 的坑要提前说：
+两个 Boot 4 的坑要提前说（迁移时都已处理）：
 
 - `management.logging.export.otlp.enabled` **默认是 true**。引入 starter 后如果不显式关掉，日志会额外走一条 OTLP 通道，与文件采集重复（正是本工程反复强调的"一份数据两条通道"）。要么关掉，要么就把日志彻底交给 OTLP（见 10.6.3）。
-- 引入了 bridge 就**不要再挂 javaagent**：两个 TracerProvider 会让 span 分裂成两条链路（推断，未在本工程实测；如果你要混用，先确认只有一个 SDK 在导出）。
+- 引入了 bridge 就**不要再挂 javaagent**：两个 TracerProvider 会让 span 分裂成两条链路。本工程迁移后 agent 已彻底移除（`otel-agent/` 目录与 `fetch-otel-agent.sh` 已删除）。
 
-#### 10.5.3 代码形态：一次埋点，两种产物
+#### 10.5.3 代码形态：一次埋点，两种产物（已按此改造）
 
 ```java
-// 注解式：注入 span + 计时指标，名字只写一遍
-@Observed(name = "order.place", contextualName = "place-order",
-          lowCardinalityKeyValues = {"channel", "http"})
+// 注解式：注入 span + 计时指标，名字只写一遍（OrderService.place 现状）
+@Observed(name = "order.place", contextualName = "place-order")
 public OrderResult place(String sku, int qty) { ... }
 
-// 编程式：高基数信息只进 trace，不进指标
+// 编程式（高基数分流写法，本工程暂用手工 OTel Tracer 替代，见 reserveInventory）：
 Observation.createNotStarted("inventory.reserve", observationRegistry)
         .lowCardinalityKeyValue("warehouse", "SH-01")     // 有限枚举 → 进指标
         .highCardinalityKeyValue("inventory.sku", sku)    // 无上限 → 只进 span
         .observe(() -> doReserve(sku, qty));
 ```
 
-`highCardinalityKeyValue` 是这套模型最值钱的地方：**它把"我想在链路里看到 sku"和"我不想让 sku 变成指标标签"这两件事同时满足了**。现在的双源方案做不到——要么把 sku 放进 meter 标签（基数爆炸），要么放进 span 属性（指标里没有），只能二选一。
+`highCardinalityKeyValue` 是这套模型最值钱的地方：**它把"我想在链路里看到 sku"和"我不想让 sku 变成指标标签"这两件事同时满足了**。本工程当前用手工 `Tracer.spanBuilder`（属性只进 span，天然不进指标）达到了同样效果；若后续想让 inventory.reserve 也产出 Timer，再切换成 Observation 写法即可。
 
 ### 10.6 三条通道的目标形态
 
@@ -1738,8 +1807,8 @@ service=hello-observability  tags: error=true   minDuration=500ms
 | Metric | `tomcat_sessions_*`；`tomcat_{threads,connections,global,servlet,cache}_*`（需 `mbeanregistry`） | Boot 自动 | Prometheus |
 | Metric | `hikaricp_*` / `jdbc_connections_*`（**引入 JDBC 后才有**） | Boot + Hikari | Prometheus |
 | Metric | `logback_events_total` / `application_{started,ready}_time_seconds` | Boot 自动 | Prometheus |
-| Span | `POST /api/orders`、`order.place`、`risk.check`、`inventory.reserve`、`quote.calc` | agent + 注解 + 手工 | Jaeger |
-| Log field | `trace_id` / `span_id` / `trace_flags` | agent MDC | Logstash → ES |
+| Span | `GET /api/orders`（server）、`place-order`、`risk.check`、`inventory.reserve`、`quote.calc` | Boot Observation 桥接 + `@Observed` + 手工 | Jaeger |
+| Log field | `trace_id` / `span_id` | Micrometer Tracing MDC（key 名在 `management.tracing.mdc.*`） | Logstash → ES |
 | Log field | `service` / `env` / `service_version` | logback customFields | Logstash → ES |
 | Kafka topic | `app-logs`（3 分区，保留 3 天） | Filebeat | Logstash |
 | ES index | `app-logs-YYYY.MM.dd` | Logstash | Kibana |
@@ -1750,9 +1819,10 @@ service=hello-observability  tags: error=true   minDuration=500ms
 
 | 范围 | 状态 |
 |---|---|
-| 应用编译、单元/集成测试（3 个） | ✅ 通过 |
-| 无 agent 启动 + 全部接口 | ✅ 实测 |
-| 带 agent 启动（OTel 2.33.1 / JDK 25） | ✅ 实测，span 树与 MDC 注入均已验证 |
+| 应用编译、单元/集成测试（3 个） | ✅ 通过（Boot 4.2.0 / OTel SDK 方案） |
+| 无后端启动（裸跑）+ 全部接口 | ✅ 实测：traceId 正常回吐、MDC 注入正常、OTLP 上报失败仅 WARN |
+| SDK 方案启动（Boot 4.2.0 / OTel 1.68.0 / JDK 25） | ✅ 实测，MDC trace_id/span_id 已验证 |
+| SDK 方案 span 树落到 Jaeger | ✅ 实测（collector 0.167.0 + Jaeger 2.1.0），见 §3.3 |
 | `/actuator/prometheus` 全量指标 + exemplar | ✅ 实测（OpenMetrics 输出含 trace_id） |
 | 默认指标清单（§2.6）：JVM / 进程 / HTTP / Logback / 启动耗时 | ✅ 实测，76 族 / 603 序列，逐条对照输出 |
 | Tomcat 指标：默认 6 条 vs 开 `mbeanregistry` 后 +16 族 | ✅ 实测（两种配置各跑一次），虚拟线程下 `threads_*` = -1 |
