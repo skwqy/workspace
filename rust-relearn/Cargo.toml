@@ -1,0 +1,37 @@
+[package]
+name = "rust-relearn"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+description = "Rust 重学工程：对照 TRPL（中文版）与 Rustonomicon，并跟进 Rust 1.85–1.100 与 2024 Edition"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "rust_relearn"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tour"
+path = "src/bin/tour.rs"
+
+[[bin]]
+name = "minigrep"
+path = "src/bin/minigrep.rs"
+
+[[bin]]
+name = "webserver"
+path = "src/bin/webserver.rs"
+
+# 2024 Edition 里 unsafe 函数体内的 unsafe 操作默认会告警；
+# 这里直接拒绝，迫使我们像 Nomicon 要求的那样为每个 unsafe 操作单独写 SAFETY 证明。
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[features]
+default = []
+# 演示 feature 开关：cargo test --features extra-section / cargo test --all-features
+extra-section = []
+
+# 这个工程是零第三方依赖的纯 std 工程，方便离线编译和专注语言本身。
+[dependencies]
